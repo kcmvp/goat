@@ -1,0 +1,1 @@
+SELECT * FROM orders ORDER BY status ASC, created_at DESC
