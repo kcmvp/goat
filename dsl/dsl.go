@@ -114,7 +114,6 @@ func Bind[T entity.Entity](src Source[T], attr Attribute[T]) Ref[T] {
 type ColOf[T entity.Entity] interface {
 	SelectCol
 	colMeta() Mapping[T]
-	colOf() *T
 }
 
 // SelectCol is the common contract for anything that can appear in a SELECT list.
@@ -132,7 +131,7 @@ type SelectCol interface {
 
 // SelectSQL returns the plain column name for a single-entity attribute.
 func (a Attribute[T]) SelectSQL() string {
-	return a().Column()
+	return a.colMeta().Column()
 }
 
 // SelectSQL returns the qualified column reference for a bound source, such as `o.id`.

@@ -148,10 +148,6 @@ func (a Attribute[T]) colMeta() Mapping[T] {
 	return a()
 }
 
-func (a Attribute[T]) colOf() *T {
-	return nil
-}
-
 func (r Ref[T]) selectEntityType() reflect.Type {
 	return reflect.TypeOf(*new(T))
 }
@@ -166,10 +162,6 @@ func (r Ref[T]) isAggregate() bool {
 
 func (r Ref[T]) colMeta() Mapping[T] {
 	return r.attr()
-}
-
-func (r Ref[T]) colOf() *T {
-	return nil
 }
 
 func (p Predicate[T]) build() SQLFragment {
@@ -1352,7 +1344,7 @@ func (r *row) Get(col SelectCol) mo.Result[CellValue] {
 		return mo.Err[CellValue](errors.New("dsl: row column not found"))
 	}
 	v := r.values[key]
-	return mo.Ok[CellValue](cellValue{typ: v.typ, val: v.val})
+	return mo.Ok[CellValue](cellValue(v))
 }
 
 func (r *row) MstGet(col SelectCol) CellValue {

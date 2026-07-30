@@ -341,7 +341,7 @@ func rawQueryContext(ctx context.Context, session *Session, b dsl.Builder) (*sql
 	return session.runner.QueryContext(ctx, query, args...)
 }
 
-func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) ([]dsl.Row, error) {
+func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ []dsl.Row, err error) {
 	cols, ok := dsl.Cols(b)
 	if !ok {
 		return nil, errors.New("sqlx: builder does not provide selected columns metadata")
@@ -351,7 +351,11 @@ func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) ([]d
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() {
+		if closeErr := rows.Close(); err == nil && closeErr != nil {
+			err = closeErr
+		}
+	}()
 
 	out := make([]dsl.Row, 0)
 	for rows.Next() {

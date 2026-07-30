@@ -72,13 +72,13 @@ type Col interface {
 
 type ColOf[T Entity] interface {
     Col
-    colOf() *T
+    colMeta() Mapping[T]
 }
 ```
 
 Notes:
 
-- `colOf() *T` exists only to bind `T` at compile time; implementations return `nil` (no allocation).
+- `colMeta() Mapping[T]` carries the entity-typed column metadata used by helpers for type validation.
 - Both `Attribute[T]` and `Ref[T]` implement `ColOf[T]`.
 
 ### SelectCol (existing)
