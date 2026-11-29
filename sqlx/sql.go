@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/kcmvp/goat/dsl"
+	adapterpkg "github.com/kcmvp/goat/internal/adapter"
 	"github.com/kcmvp/goat/persistent"
+	"github.com/kcmvp/goat/record"
 )
 
 // DetectDialect maps a driver name to a coarse SQL dialect.
@@ -35,6 +37,18 @@ type Session struct {
 	dialect    persistent.Dialect
 	driverName string
 	runner     runner
+
+	// validationDisabled opts a session out of the automatic PO.Validate hook in Save.
+	// The zero value keeps validation enabled (fail-closed default).
+	validationDisabled bool
+}
+
+// SetValidationEnabled toggles the automatic PO.Validate hook for Save on this session.
+func (s *Session) SetValidationEnabled(enabled bool) {
+	if s == nil {
+		return
+	}
+	s.validationDisabled = !enabled
 }
 
 // Dialect returns the dialect bound to the session.
@@ -58,6 +72,19 @@ type DB struct {
 	raw        *sql.DB
 	dialect    persistent.Dialect
 	driverName string
+
+	// validationDisabled opts POs saved through this DB out of the automatic
+	// PO.Validate hook. The zero value keeps validation enabled.
+	validationDisabled bool
+}
+
+// SetValidationEnabled toggles the automatic PO.Validate hook for Save on this DB.
+// Sessions created from the DB afterwards inherit the setting.
+func (db *DB) SetValidationEnabled(enabled bool) {
+	if db == nil {
+		return
+	}
+	db.validationDisabled = !enabled
 }
 
 // Open opens a standard sql.DB and binds dialect metadata inferred from driverName.
@@ -107,9 +134,10 @@ func (db *DB) Session() *Session {
 		return nil
 	}
 	return &Session{
-		dialect:    db.dialect,
-		driverName: db.driverName,
-		runner:     db.raw,
+		dialect:            db.dialect,
+		driverName:         db.driverName,
+		runner:             db.raw,
+		validationDisabled: db.validationDisabled,
 	}
 }
 
@@ -120,9 +148,10 @@ func (db *DB) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) {
 		return nil, err
 	}
 	return &Tx{
-		raw:        tx,
-		dialect:    db.dialect,
-		driverName: db.driverName,
+		raw:                tx,
+		dialect:            db.dialect,
+		driverName:         db.driverName,
+		validationDisabled: db.validationDisabled,
 	}, nil
 }
 
@@ -198,7 +227,7 @@ func (db *DB) QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error
 // Example (fail-fast / panicking):
 //
 //	id := rows[0].MstGet(models.OrderSch.ID).MstString()
-func (db *DB) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]dsl.Row, error) {
+func (db *DB) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, db.Session(), b)
 }
 
@@ -206,7 +235,7 @@ func (db *DB) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]dsl.Row, e
 //
 // This is a convenience wrapper around QueryRowsContext that scans exactly one row.
 // Result access uses the same typed column handles as QueryRowsContext.
-func (db *DB) QueryRowContext(ctx context.Context, b dsl.Builder) (dsl.Row, error) {
+func (db *DB) QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, db.Session(), b)
 }
 
@@ -215,6 +244,10 @@ type Tx struct {
 	raw        *sql.Tx
 	dialect    persistent.Dialect
 	driverName string
+
+	// validationDisabled is inherited from the originating DB and propagated to
+	// sessions created from the transaction.
+	validationDisabled bool
 }
 
 // Raw returns the underlying *sql.Tx.
@@ -244,9 +277,10 @@ func (tx *Tx) Session() *Session {
 		return nil
 	}
 	return &Session{
-		dialect:    tx.dialect,
-		driverName: tx.driverName,
-		runner:     tx.raw,
+		dialect:            tx.dialect,
+		driverName:         tx.driverName,
+		runner:             tx.raw,
+		validationDisabled: tx.validationDisabled,
 	}
 }
 
@@ -271,12 +305,12 @@ func (tx *Tx) QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error
 }
 
 // QueryRowsContext builds SQL from the DSL builder and returns strsql rows.
-func (tx *Tx) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]dsl.Row, error) {
+func (tx *Tx) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, tx.Session(), b)
 }
 
 // QueryRowContext builds SQL from the DSL builder and returns a single strsql row.
-func (tx *Tx) QueryRowContext(ctx context.Context, b dsl.Builder) (dsl.Row, error) {
+func (tx *Tx) QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, tx.Session(), b)
 }
 
@@ -316,12 +350,12 @@ func QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error) {
 }
 
 // QueryRowsContext executes a DSL builder using the session stored in ctx and returns strsql rows.
-func QueryRowsContext(ctx context.Context, b dsl.Builder) ([]dsl.Row, error) {
+func QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, MustSessionFromContext(ctx), b)
 }
 
 // QueryRowContext executes a DSL builder using the session stored in ctx and returns one strsql row.
-func QueryRowContext(ctx context.Context, b dsl.Builder) (dsl.Row, error) {
+func QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, MustSessionFromContext(ctx), b)
 }
 
@@ -341,7 +375,7 @@ func rawQueryContext(ctx context.Context, session *Session, b dsl.Builder) (*sql
 	return session.runner.QueryContext(ctx, query, args...)
 }
 
-func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ []dsl.Row, err error) {
+func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ []*record.ValueRecord, err error) {
 	cols, ok := dsl.Cols(b)
 	if !ok {
 		return nil, errors.New("sqlx: builder does not provide selected columns metadata")
@@ -351,39 +385,41 @@ func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ [
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if closeErr := rows.Close(); err == nil && closeErr != nil {
-			err = closeErr
-		}
-	}()
-
-	out := make([]dsl.Row, 0)
-	for rows.Next() {
-		vals, err := scanValues(rows, cols)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, dsl.RowFrom(b, vals...))
-	}
-	if err := rows.Err(); err != nil {
+	specs, err := toColSpecs(cols)
+	if err != nil {
+		_ = rows.Close()
 		return nil, err
 	}
-	return out, nil
+	return record.NewFromRows(adapterpkg.Wrap(rows), specs)
 }
 
-func queryRowContext(ctx context.Context, session *Session, b dsl.Builder) (dsl.Row, error) {
+func queryRowContext(ctx context.Context, session *Session, b dsl.Builder) (*record.ValueRecord, error) {
 	cols, ok := dsl.Cols(b)
 	if !ok {
 		return nil, errors.New("sqlx: builder does not provide selected columns metadata")
 	}
-
-	query, args := build(session, b)
-	row := session.runner.QueryRowContext(ctx, query, args...)
-	scanTargets := makeScanTargets(cols)
-	if err := row.Scan(scanTargets...); err != nil {
+	rows, err := rawQueryContext(ctx, session, b)
+	if err != nil {
 		return nil, err
 	}
-	return dsl.RowFrom(b, derefScanTargets(scanTargets)...), nil
+	specs, err := toColSpecs(cols)
+	if err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	return record.NewFromRow(adapterpkg.Wrap(rows), specs)
+}
+
+func toColSpecs(cols []dsl.SelectCol) ([]record.ColSpec, error) {
+	out := make([]record.ColSpec, len(cols))
+	for i, c := range cols {
+		cc, ok := any(c).(record.ColSpec)
+		if !ok {
+			return nil, fmt.Errorf("sqlx: column %d (%T) does not expose Name/Column/Type", i, c)
+		}
+		out[i] = cc
+	}
+	return out, nil
 }
 
 func build(session *Session, b dsl.Builder) (string, []any) {

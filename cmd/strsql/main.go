@@ -1,7 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/kcmvp/goat/internal/generator"
 	"github.com/spf13/cobra"
@@ -10,17 +14,21 @@ import (
 var rootCmd = &cobra.Command{
 	Use:   "strsql",
 	Short: "strsql is a type-safe SQL builder and ORM generator",
-	Long: `strsql generates strictly typed SQL mapping code for your Go structs.
-It parses your code, extracts struct tags, and generates type-safe builders.`,
+	Long: `strsql generates strictly typed SQL mapping code and schema DDL for your Go structs.
+Entity struct tags (db / ddl / comment) are the single source of truth (SSOT).`,
 }
-
-var tagName string
 
 var genCmd = &cobra.Command{
 	Use:   "gen [dir]",
 	Short: "Generate schema mapping code for structs in the specified directory",
 	Long: `Parse Go files in the given directory (default is current directory), 
-find all structs, and generate schema_gen.go which contains type-safe mappings.`,
+find all Entity structs (implement entity.Entity interface or have a TableName() method), 
+and generate strsql_gen.go containing type-safe Attribute/Ref mappings.
+
+Tag contract (fixed, not configurable):
+  db:"column_name"       Column name (snake_case)
+  ddl:"pk,unique,varchar(32),decimal(10,2),json,blob,nullable,index"
+  comment:"中文或英文注释"`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		dir := "."
@@ -28,13 +36,13 @@ find all structs, and generate schema_gen.go which contains type-safe mappings.`
 			dir = args[0]
 		}
 
-		models, pkgName, err := generator.ParseModels(dir, tagName)
+		models, pkgName, err := generator.ParseModels(dir)
 		if err != nil {
 			log.Fatalf("Parse failed: %v", err)
 		}
 
 		if len(models) == 0 {
-			log.Println("No suitable models found")
+			log.Println("No suitable Entity models found (need entity.Entity or TableName() method)")
 			return
 		}
 
@@ -46,9 +54,90 @@ find all structs, and generate schema_gen.go which contains type-safe mappings.`
 	},
 }
 
+var (
+	dialect   string
+	outPath   string
+	extraSQL  string
+	ssot1Only bool
+)
+
+var schemaGroup = &cobra.Command{
+	Use:   "schema",
+	Short: "Schema DDL utilities (dump)",
+}
+
+var schemaDumpCmd = &cobra.Command{
+	Use:   "dump [dir]",
+	Short: "Dump CREATE TABLE DDL from entity structs + merge extra.sql (SSOT1 + SSOT2)",
+	Long: `Load Entity structs from [dir] (default: .), render CREATE TABLE + column index DDL
+(SSOT 1 segment, fixed 3-tag contract: db/ddl/comment), then optionally append
+business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres | sqlite.`,
+	Args: cobra.MaximumNArgs(1),
+	Run: func(cmd *cobra.Command, args []string) {
+		dir := "."
+		if len(args) > 0 {
+			dir = args[0]
+		}
+
+		d := strings.ToLower(dialect)
+		switch d {
+		case "mysql", "postgres", "sqlite":
+		default:
+			log.Fatalf("unknown -dialect %q (want mysql|postgres|sqlite)", dialect)
+		}
+
+		models, _, err := generator.ParseModels(dir)
+		if err != nil {
+			log.Fatalf("Parse failed: %v", err)
+		}
+		if len(models) == 0 {
+			log.Fatalf("No Entity models found in %s (need entity.Entity or TableName())", dir)
+		}
+
+		sql, err := generator.RenderSchemaDDL(models, d)
+		if err != nil {
+			log.Fatalf("Failed to render schema DDL: %v", err)
+		}
+
+		if !ssot1Only && extraSQL != "" {
+			data, readErr := os.ReadFile(extraSQL)
+			if readErr != nil {
+				log.Fatalf("Failed to read -extra-sql %s: %v", extraSQL, readErr)
+			}
+			var sb strings.Builder
+			sb.WriteString(sql)
+			sb.WriteString("\n\n-- ============================================================\n")
+			sb.WriteString("-- SSOT 2: Business Extra DDL (User-maintained, DO NOT EDIT by tool)\n")
+			sb.WriteString(fmt.Sprintf("-- Source: %s\n", extraSQL))
+			sb.WriteString("-- ============================================================\n")
+			sb.WriteString(strings.TrimRight(string(data), "\n"))
+			sb.WriteString("\n")
+			sql = sb.String()
+		}
+
+		if outPath != "" {
+			if writeErr := os.MkdirAll(filepath.Dir(outPath), 0755); writeErr != nil {
+				log.Fatalf("MkdirAll %s failed: %v", filepath.Dir(outPath), writeErr)
+			}
+			if writeErr := os.WriteFile(outPath, []byte(sql), 0644); writeErr != nil {
+				log.Fatalf("Write file %s failed: %v", outPath, writeErr)
+			}
+			log.Printf("Schema DDL written to %s (%s)\n", outPath, d)
+		} else {
+			fmt.Print(sql)
+		}
+	},
+}
+
 func init() {
-	genCmd.Flags().StringVarP(&tagName, "tag", "t", "db", "The struct tag to use for column names")
+	schemaDumpCmd.Flags().StringVarP(&dialect, "dialect", "d", "mysql", "Target SQL dialect: mysql | postgres | sqlite")
+	schemaDumpCmd.Flags().StringVarP(&outPath, "out", "o", "", "Output schema.sql path (default: stdout)")
+	schemaDumpCmd.Flags().StringVarP(&extraSQL, "extra-sql", "e", "", "Path to business_extra.sql (SSOT 2, appended verbatim)")
+	schemaDumpCmd.Flags().BoolVar(&ssot1Only, "ssot1-only", false, "Only output SSOT 1 segment, do not merge extra.sql")
+
+	schemaGroup.AddCommand(schemaDumpCmd)
 	rootCmd.AddCommand(genCmd)
+	rootCmd.AddCommand(schemaGroup)
 }
 
 func main() {

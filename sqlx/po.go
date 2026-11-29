@@ -3,10 +3,10 @@ package sqlx
 import (
 	"fmt"
 	"reflect"
-	"time"
 
 	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/record"
 )
 
 type PO[T entity.Entity] struct {
@@ -19,6 +19,10 @@ type poField struct {
 	name   string
 	column string
 	typ    reflect.Type
+
+	// validators holds the L1 (DDL) validators derived from the ConstraintProvider
+	// at PO construction time. They are run automatically by Validate / Save.
+	validators []erasedPOValidator
 
 	present bool
 	val     any
@@ -40,9 +44,10 @@ func POOf[T entity.Entity](attrs ...dsl.Attribute[T]) *PO[T] {
 			panic(fmt.Sprintf("Fail-Fast: duplicate PO name %q", m.Name()))
 		}
 		f := poField{
-			name:   m.Name(),
-			column: m.Column(),
-			typ:    m.Type(),
+			name:       m.Name(),
+			column:     m.Column(),
+			typ:        m.Type(),
+			validators: poValidatorsFor(typeName[T](), m.Name(), m.Type()),
 		}
 		po.order = append(po.order, f.column)
 		po.byName[f.name] = f.column
@@ -72,7 +77,7 @@ func POFromMap[T entity.Entity](m map[string]any, attrs ...dsl.Attribute[T]) (*P
 	return po, nil
 }
 
-func POFromRow[T entity.Entity](row dsl.Row, attrs ...dsl.Attribute[T]) (*PO[T], error) {
+func POFromRow[T entity.Entity](row *record.ValueRecord, attrs ...dsl.Attribute[T]) (*PO[T], error) {
 	if row == nil {
 		return nil, fmt.Errorf("sqlx: Row must not be nil")
 	}
@@ -81,13 +86,18 @@ func POFromRow[T entity.Entity](row dsl.Row, attrs ...dsl.Attribute[T]) (*PO[T],
 
 	for _, attr := range attrs {
 		m := attr()
-		cell, err := row.Get(attr).Get()
-		if err != nil {
-			return nil, err
-		}
-		v, err := cellToAny(cell, m.Type())
-		if err != nil {
-			return nil, err
+		var v any
+		var ok bool
+		// Present means PO field actually provided a value for this attribute
+		// in the DB result (we don't distinguish "NULL value" vs "missing
+		// column" at this layer — missing is treated as continue unless
+		// strict semantics are requested downstream).
+		if v, ok = row.Any(m.Name()); ok {
+			// value is present under logical Go key
+		} else if v, ok = row.Any(m.Column()); ok {
+			// value is present under snake_case DB column key
+		} else {
+			return nil, fmt.Errorf("sqlx: missing value for required PO field %s (column %s)", m.Name(), m.Column())
 		}
 		if err := po.Set(attr, v); err != nil {
 			return nil, err
@@ -112,6 +122,20 @@ func (po *PO[T]) Set(attr dsl.Attribute[T], val any) error {
 		return fmt.Errorf("sqlx: column not allowed for PO: %s", m.Column())
 	}
 	return f.set(m.Type(), val)
+}
+
+// Get returns the value currently bound to attr, reporting false when the PO was
+// not created with that column or the field is not present.
+func (po *PO[T]) Get(attr dsl.Attribute[T]) (any, bool) {
+	if po == nil {
+		return nil, false
+	}
+	m := attr()
+	f, ok := po.byColumn[m.Column()]
+	if !ok || !f.present {
+		return nil, false
+	}
+	return f.val, true
 }
 
 func (po *PO[T]) SetByName(name string, val any) error {
@@ -172,22 +196,4 @@ func (f *poField) set(expected reflect.Type, val any) error {
 	f.present = true
 	f.val = val
 	return nil
-}
-
-func cellToAny(cell dsl.CellValue, typ reflect.Type) (any, error) {
-	switch typ {
-	case reflect.TypeOf(""):
-		return cell.String().Get()
-	case reflect.TypeOf(int(0)):
-		return cell.Int().Get()
-	case reflect.TypeOf(int64(0)):
-		return cell.Int64().Get()
-	case reflect.TypeOf(float64(0)):
-		return cell.Float().Get()
-	case reflect.TypeOf(false):
-		return cell.Bool().Get()
-	case reflect.TypeOf(time.Time{}):
-		return cell.Time().Get()
-	}
-	return nil, fmt.Errorf("sqlx: unsupported type %s", typ)
 }

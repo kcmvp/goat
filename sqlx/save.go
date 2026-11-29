@@ -45,6 +45,9 @@ func saveContext(ctx context.Context, session *Session, po insertPO) (sql.Result
 	if po == nil {
 		return nil, fmt.Errorf("sqlx: PO is nil")
 	}
+	if err := validateForSave(session, po); err != nil {
+		return nil, err
+	}
 	query, args, err := buildInsert(session.Dialect(), po)
 	if err != nil {
 		return nil, err
@@ -56,11 +59,32 @@ func saveAllContext(ctx context.Context, session *Session, pos ...insertPO) (sql
 	if session == nil {
 		return nil, fmt.Errorf("sqlx: session is nil")
 	}
+	for _, po := range pos {
+		if po == nil {
+			continue
+		}
+		if err := validateForSave(session, po); err != nil {
+			return nil, err
+		}
+	}
 	query, args, err := buildInsertMany(session.Dialect(), pos...)
 	if err != nil {
 		return nil, err
 	}
 	return session.runner.ExecContext(ctx, query, args...)
+}
+
+// validateForSave runs the automatic PO.Validate hook before any SQL is built or
+// sent, unless the session has opted out via SetValidationEnabled(false).
+func validateForSave(session *Session, po insertPO) error {
+	if session.validationDisabled {
+		return nil
+	}
+	v, ok := po.(validatablePO)
+	if !ok {
+		return nil
+	}
+	return v.validate()
 }
 
 func buildInsert(dialect persistent.Dialect, po insertPO) (string, []any, error) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/persistent"
+	"github.com/kcmvp/goat/record"
 	"github.com/kcmvp/goat/testdata/models"
 	"github.com/samber/mo"
 )
@@ -647,23 +648,29 @@ func TestResultFromJoinSelect(t *testing.T) {
 	o := models.OrderSch.As("o")
 	oi := models.OrderItemSch.As("oi")
 
-	b := dsl.WithJoins(
+	_ = dsl.WithJoins(
 		dsl.InnerJoin(oi.Source(), dsl.OnEq(o.ID, oi.OrderID)),
 	).
-		Select(o.ID).
-		Select(oi.ID).
+		Select(o.CustomerID).
+		Select(oi.Quantity).
 		Select(dsl.Count(oi.ID))
 
-	row := dsl.RowFrom(b, "ORD-1", 9, int64(2))
+	row := record.New(o.CustomerID, oi.Quantity, dsl.Count(oi.ID))
+	row.Set(o.CustomerID, "C-100")
+	row.Set(oi.Quantity, 3)
+	row.Set(dsl.Count(oi.ID), int64(2))
 
-	if got := mustResult(t, mustResult(t, row.Get(o.ID)).String()); got != "ORD-1" {
-		t.Fatalf("expected o.ID=ORD-1, got %s", got)
+	cid, ok := row.String("CustomerID").Get()
+	if !ok || cid != "C-100" {
+		t.Fatalf("expected CustomerID=C-100, got %v ok=%v", cid, ok)
 	}
-	if got := mustResult(t, mustResult(t, row.Get(oi.ID)).Int()); got != 9 {
-		t.Fatalf("expected oi.ID=9, got %d", got)
+	qty, ok := row.Int("Quantity").Get()
+	if !ok || qty != 3 {
+		t.Fatalf("expected Quantity=3, got %v ok=%v", qty, ok)
 	}
-	if got := mustResult(t, mustResult(t, row.Get(dsl.Count(oi.ID))).Int64()); got != 2 {
-		t.Fatalf("expected count_id=2, got %d", got)
+	cnt, ok := row.Any("count_id")
+	if !ok || cnt != int64(2) {
+		t.Fatalf("expected count_id=2, got %v ok=%v", cnt, ok)
 	}
 
 	bs, err := json.Marshal(row)
@@ -676,22 +683,27 @@ func TestResultFromJoinSelect(t *testing.T) {
 		t.Fatalf("json.Unmarshal error: %v", err)
 	}
 
-	if _, ok := m["o_id"]; !ok {
-		t.Fatalf("expected json key o_id present, got %v", m)
+	if _, ok := m["customer_id"]; !ok {
+		t.Fatalf("expected json key customer_id present, got %v", m)
 	}
-	if _, ok := m["oi_id"]; !ok {
-		t.Fatalf("expected json key oi_id present, got %v", m)
+	if _, ok := m["quantity"]; !ok {
+		t.Fatalf("expected json key quantity present, got %v", m)
 	}
 	if _, ok := m["count_id"]; !ok {
 		t.Fatalf("expected json key count_id present, got %v", m)
 	}
+	if len(m) < 3 {
+		t.Fatalf("expected at least 3 json keys, got %v", m)
+	}
 }
 
 func TestResultFromSingleSelect(t *testing.T) {
-	b := dsl.Select[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
-	row := dsl.RowFrom(b, "ORD-1", "C-1")
-	id := mustResult(t, mustResult(t, row.Get(models.OrderSch.ID)).String())
-	cid := mustResult(t, mustResult(t, row.Get(models.OrderSch.CustomerID)).String())
+	_ = dsl.Select[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
+	row := record.New(models.OrderSch.ID, models.OrderSch.CustomerID)
+	row.Set(models.OrderSch.ID, "ORD-1")
+	row.Set(models.OrderSch.CustomerID, "C-1")
+	id, _ := row.Any("ID")
+	cid, _ := row.Any("CustomerID")
 	got := map[string]any{
 		"ID":         id,
 		"CustomerID": cid,
@@ -702,12 +714,16 @@ func TestResultFromSingleSelect(t *testing.T) {
 }
 
 func TestRowsFrom(t *testing.T) {
-	b := dsl.Select[models.Order](models.OrderSch.ID)
-	rows := dsl.RowsFrom(b, []any{"ORD-1"}, []any{"ORD-2"})
+	_ = dsl.Select[models.Order](models.OrderSch.ID)
+	row0 := record.New(models.OrderSch.ID)
+	row0.Set(models.OrderSch.ID, "ORD-1")
+	row1 := record.New(models.OrderSch.ID)
+	row1.Set(models.OrderSch.ID, "ORD-2")
+	rows := []*record.ValueRecord{row0, row1}
 	if len(rows) != 2 {
 		t.Fatalf("expected 2 rows, got %d", len(rows))
 	}
-	if got := mustResult(t, mustResult(t, rows[1].Get(models.OrderSch.ID)).String()); got != "ORD-2" {
-		t.Fatalf("expected second row ID ORD-2, got %s", got)
+	if got, ok := rows[1].Any("ID"); !ok || got != "ORD-2" {
+		t.Fatalf("expected second row ID ORD-2, got %v ok=%v", got, ok)
 	}
 }

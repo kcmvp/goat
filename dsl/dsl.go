@@ -4,9 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
-
-	"github.com/samber/mo"
 
 	"github.com/kcmvp/goat/entity"
 )
@@ -836,109 +833,4 @@ func OnEq[L entity.Entity, R entity.Entity](left Ref[L], right Ref[R]) OnExpr {
 		sourceIDs: []sourceID{left.src.id, right.src.id},
 		sources:   []querySource{left.src, right.src},
 	}
-}
-
-// Result Contracts
-
-// Row is a materialized result record addressed by selected columns.
-// Values are retrieved through the original `SelectCol` handles instead of raw string column names.
-// This keeps result access aligned with the typed DSL surface.
-// It is a public result contract, not an external extension point.
-type Row interface {
-	// Get returns the cell associated with one selected column or expression.
-	Get(col SelectCol) mo.Result[CellValue]
-	MstGet(col SelectCol) CellValue
-	// MarshalJSON encodes the row as a JSON object using snake_case output keys.
-	// Keys are derived from `Mapping.Name()` for plain columns and refs, and from normalized expression keys for aggregates.
-	MarshalJSON() ([]byte, error)
-	seal()
-}
-
-// CellValue is a typed cell accessor returned from Row.Get.
-// It provides typed accessors for the most common scalar result kinds.
-// It is a public result contract, not an external extension point.
-type CellValue interface {
-	// String returns the string value when the underlying value is a string.
-	String() mo.Result[string]
-	MstString() string
-	// Float returns the float64 value when the underlying value is a float64.
-	Float() mo.Result[float64]
-	MstFloat() float64
-	// Int returns the int value when the underlying value is an int.
-	Int() mo.Result[int]
-	MstInt() int
-	// Int64 returns the int64 value when the underlying value is an int64.
-	Int64() mo.Result[int64]
-	MstInt64() int64
-	// Bool returns the bool value when the underlying value is a bool.
-	Bool() mo.Result[bool]
-	MstBool() bool
-	// Time returns the time.Time value when the underlying value is a time.Time.
-	Time() mo.Result[time.Time]
-	MstTime() time.Time
-	seal()
-}
-
-// Result Materialization
-
-// RowFrom materializes a single row from a builder and scanned values.
-// It uses the builder's selected-column metadata to attach each raw value to the correct `SelectCol`.
-func RowFrom(b Builder, vals ...any) Row {
-	cols, ok := Cols(b)
-	if !ok {
-		panic("Fail-Fast: builder does not provide selected columns metadata")
-	}
-	return NewRow(cols, vals...)
-}
-
-// RowsFrom materializes multiple rows from a builder and scanned values.
-// It is a convenience wrapper around repeated `RowFrom` calls.
-func RowsFrom(b Builder, rows ...[]any) []Row {
-	out := make([]Row, 0, len(rows))
-	for _, vals := range rows {
-		out = append(out, RowFrom(b, vals...))
-	}
-	return out
-}
-
-// NewRow materializes a row directly from selected columns and values.
-// It is lower-level than `RowFrom` and is mainly useful when the caller already has the selected columns on hand.
-// Duplicate unqualified keys are rejected unless the selected expressions carry enough source information to disambiguate them.
-func NewRow(cols []SelectCol, vals ...any) Row {
-	if len(cols) != len(vals) {
-		panic("Fail-Fast: result values length must match selected columns length")
-	}
-
-	baseCounts := map[string]int{}
-	colInfos := make([]resultColInfo, 0, len(cols))
-
-	for _, col := range cols {
-		info := getResultColInfo(col)
-		baseCounts[info.base]++
-		colInfos = append(colInfos, info)
-	}
-
-	res := &row{
-		values:  map[string]rowValue{},
-		byColID: map[string]string{},
-	}
-
-	for i, info := range colInfos {
-		key := info.base
-		if baseCounts[info.base] > 1 {
-			if info.qualified == "" {
-				panic("Fail-Fast: duplicate row key without a qualified name")
-			}
-			key = info.qualified
-		}
-
-		if _, ok := res.values[key]; ok {
-			panic("Fail-Fast: duplicate row key")
-		}
-
-		res.values[key] = rowValue{typ: info.typ, val: vals[i]}
-		res.byColID[info.colID] = key
-	}
-
-	return res
 }

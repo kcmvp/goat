@@ -1,20 +1,14 @@
 package dsl
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/kcmvp/goat/entity"
 	"github.com/kcmvp/goat/persistent"
-	"github.com/kcmvp/goat/utils"
-	"github.com/samber/mo"
 )
 
 type sourceID int64
@@ -148,6 +142,10 @@ func (a Attribute[T]) colMeta() Mapping[T] {
 	return a()
 }
 
+func (a Attribute[T]) resultType() reflect.Type {
+	return a().Type()
+}
+
 func (r Ref[T]) selectEntityType() reflect.Type {
 	return reflect.TypeOf(*new(T))
 }
@@ -162,6 +160,22 @@ func (r Ref[T]) isAggregate() bool {
 
 func (r Ref[T]) colMeta() Mapping[T] {
 	return r.attr()
+}
+
+func (r Ref[T]) resultType() reflect.Type {
+	return r.attr().Type()
+}
+
+func (r Ref[T]) Name() string {
+	return r.attr().Name()
+}
+
+func (r Ref[T]) Column() string {
+	return r.attr().Column()
+}
+
+func (r Ref[T]) Type() reflect.Type {
+	return r.attr().Type()
 }
 
 func (p Predicate[T]) build() SQLFragment {
@@ -224,6 +238,39 @@ func (a aggregateFunc) selectSourceIDs() []sourceID {
 
 func (a aggregateFunc) isAggregate() bool {
 	return true
+}
+
+func (a aggregateFunc) resultType() reflect.Type {
+	return a.resultTyp
+}
+
+func (a aggregateFunc) Name() string {
+	idx := strings.LastIndexByte(a.expr, '(')
+	closeIdx := strings.LastIndexByte(a.expr, ')')
+	if idx <= 0 || closeIdx <= idx {
+		return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(a.expr), " ", "_"))
+	}
+	fn := strings.ToLower(strings.TrimSpace(a.expr[:idx]))
+	arg := strings.TrimSpace(a.expr[idx+1 : closeIdx])
+	if arg == "*" || arg == "" {
+		return fn
+	}
+	if dot := strings.LastIndexByte(arg, '.'); dot >= 0 {
+		arg = arg[dot+1:]
+	}
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return fn
+	}
+	return fn + "_" + arg
+}
+
+func (a aggregateFunc) Column() string {
+	return a.Name()
+}
+
+func (a aggregateFunc) Type() reflect.Type {
+	return a.resultTyp
 }
 
 type mapping[T entity.Entity] struct {
@@ -1321,210 +1368,10 @@ func renderMySQLJoinChain(base querySource, joins []JoinSpec) (string, []any) {
 	return strings.Join(parts, " "), args
 }
 
-type rowValue struct {
-	typ reflect.Type
-	val any
-}
-
-type row struct {
-	values  map[string]rowValue
-	byColID map[string]string
-}
-
-type cellValue struct {
-	typ reflect.Type
-	val any
-}
-
-func (r *row) seal() {}
-
-func (r *row) Get(col SelectCol) mo.Result[CellValue] {
-	key, ok := r.byColID[resultColID(col)]
-	if !ok {
-		return mo.Err[CellValue](errors.New("dsl: row column not found"))
-	}
-	v := r.values[key]
-	return mo.Ok[CellValue](cellValue(v))
-}
-
-func (r *row) MstGet(col SelectCol) CellValue {
-	return r.Get(col).MustGet()
-}
-
-func (r *row) MarshalJSON() ([]byte, error) {
-	m := map[string]any{}
-	for k, v := range r.values {
-		m[utils.JSONKey(k)] = v.val
-	}
-	return json.Marshal(m)
-}
-
-func (c cellValue) seal() {}
-
-func (c cellValue) String() mo.Result[string] {
-	v, ok := c.val.(string)
-	if !ok {
-		return mo.Errf[string]("dsl: expected string, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstString() string {
-	return c.String().MustGet()
-}
-
-func (c cellValue) Float() mo.Result[float64] {
-	v, ok := c.val.(float64)
-	if !ok {
-		return mo.Errf[float64]("dsl: expected float64, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstFloat() float64 {
-	return c.Float().MustGet()
-}
-
-func (c cellValue) Int() mo.Result[int] {
-	v, ok := c.val.(int)
-	if !ok {
-		return mo.Errf[int]("dsl: expected int, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstInt() int {
-	return c.Int().MustGet()
-}
-
-func (c cellValue) Int64() mo.Result[int64] {
-	v, ok := c.val.(int64)
-	if !ok {
-		return mo.Errf[int64]("dsl: expected int64, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstInt64() int64 {
-	return c.Int64().MustGet()
-}
-
-func (c cellValue) Bool() mo.Result[bool] {
-	v, ok := c.val.(bool)
-	if !ok {
-		return mo.Errf[bool]("dsl: expected bool, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstBool() bool {
-	return c.Bool().MustGet()
-}
-
-func (c cellValue) Time() mo.Result[time.Time] {
-	v, ok := c.val.(time.Time)
-	if !ok {
-		return mo.Errf[time.Time]("dsl: expected time.Time, got %T", c.val)
-	}
-	return mo.Ok(v)
-}
-
-func (c cellValue) MstTime() time.Time {
-	return c.Time().MustGet()
-}
-
-type resultColInfo struct {
-	base      string
-	qualified string
-	typ       reflect.Type
-	colID     string
-}
-
-func getResultColInfo(col SelectCol) resultColInfo {
-	if c, ok := col.(interface {
-		resultBaseName() string
-		resultQualifiedName() string
-		resultType() reflect.Type
-	}); ok {
-		return resultColInfo{
-			base:      c.resultBaseName(),
-			qualified: c.resultQualifiedName(),
-			typ:       c.resultType(),
-			colID:     resultColID(col),
-		}
-	}
-
-	return resultColInfo{
-		base:      normalizeAggKey(col.SelectSQL()),
-		qualified: "",
-		typ:       nil,
-		colID:     resultColID(col),
-	}
-}
-
 func resultColID(col SelectCol) string {
 	var parts []string
 	for _, sid := range col.selectSourceIDs() {
-		parts = append(parts, strconv.FormatInt(int64(sid), 10))
+		parts = append(parts, fmt.Sprintf("%d", sid))
 	}
 	return fmt.Sprintf("%t|%s|%s", col.isAggregate(), strings.Join(parts, ","), col.SelectSQL())
-}
-
-func (a Attribute[T]) resultBaseName() string {
-	return a().Name()
-}
-
-func (a Attribute[T]) resultQualifiedName() string {
-	return ""
-}
-
-func (a Attribute[T]) resultType() reflect.Type {
-	return a().Type()
-}
-
-func (r Ref[T]) resultBaseName() string {
-	return r.attr().Name()
-}
-
-func (r Ref[T]) resultQualifiedName() string {
-	return fmt.Sprintf("%s_%s", r.src.name(), r.attr().Name())
-}
-
-func (r Ref[T]) resultType() reflect.Type {
-	return r.attr().Type()
-}
-
-func (a aggregateFunc) resultBaseName() string {
-	return normalizeAggKey(a.expr)
-}
-
-func (a aggregateFunc) resultQualifiedName() string {
-	return normalizeAggKey(a.expr)
-}
-
-func (a aggregateFunc) resultType() reflect.Type {
-	return a.resultTyp
-}
-
-func normalizeAggKey(expr string) string {
-	e := strings.TrimSpace(expr)
-	open := strings.IndexByte(e, '(')
-	close := strings.LastIndexByte(e, ')')
-	if open <= 0 || close <= open {
-		return strings.ToLower(strings.ReplaceAll(e, " ", "_"))
-	}
-
-	fn := strings.ToLower(strings.TrimSpace(e[:open]))
-	arg := strings.TrimSpace(e[open+1 : close])
-	if arg == "*" || arg == "" {
-		return fn
-	}
-	if dot := strings.LastIndexByte(arg, '.'); dot >= 0 {
-		arg = arg[dot+1:]
-	}
-	arg = strings.TrimSpace(arg)
-	if arg == "" {
-		return fn
-	}
-	return fn + "_" + arg
 }

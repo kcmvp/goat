@@ -5,7 +5,11 @@ import (
 	"reflect"
 
 	"github.com/kcmvp/goat/dsl"
+	"github.com/kcmvp/goat/validator"
 )
+
+// Avoid unused-validator-import error when no constraints / meta registered for any field.
+var _strsqlGenValidatorSentinel = validator.FieldConstraints{}
 
 // Helper function to safely get reflect.Type
 func typeOf[T any]() reflect.Type {
@@ -193,5 +197,41 @@ func (OrderItemSchema) As(alias string) OrderItemRefs {
 		ProductID: dsl.Bind(src, OrderItemSch.ProductID),
 		Quantity:  dsl.Bind(src, OrderItemSch.Quantity),
 		UnitPrice: dsl.Bind(src, OrderItemSch.UnitPrice),
+	}
+}
+
+func init() {
+	// ---- L1 AttributeMeta auto-registration (derived from ddl tag on Entity struct) ----
+	dsl.RegisterAttributeMeta[Product](
+		ProductSch.ID,
+		dsl.AttributeMeta{IsPrimaryKey: true},
+	)
+	dsl.RegisterAttributeMeta[Order](
+		OrderSch.ID,
+		dsl.AttributeMeta{IsPrimaryKey: true},
+	)
+	dsl.RegisterAttributeMeta[OrderItem](
+		OrderItemSch.ID,
+		dsl.AttributeMeta{IsPrimaryKey: true},
+	)
+
+	// ---- L1 FieldConstraints auto-injection (derived from ddl tag on Entity struct) ----
+	_strsqlGenProvider := validator.MapConstraintProvider{}
+	_strsqlGenProvider["Product|ID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Product|Name"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Product|Price"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Product|Stock"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Order|ID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Order|CustomerID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Order|Status"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Order|IsPaid"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["Order|CreatedAt"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["OrderItem|ID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["OrderItem|OrderID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["OrderItem|ProductID"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["OrderItem|Quantity"] = validator.FieldConstraints{Required: true}
+	_strsqlGenProvider["OrderItem|UnitPrice"] = validator.FieldConstraints{Required: true}
+	if len(_strsqlGenProvider) > 0 {
+		validator.SetGlobalConstraintProvider(_strsqlGenProvider)
 	}
 }
