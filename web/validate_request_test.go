@@ -54,9 +54,16 @@ func TestValidateRequest_MalformedJSONIsValidationError(t *testing.T) {
 }
 
 // TestWebPackageIsFrameworkAgnostic locks the "no HTTP framework" rule (Task 4B.2 TR)
-// by scanning every source file of the web package for framework imports.
+// and the "web is SQL-agnostic" rule (web must not import dsl/sqlx) by scanning every
+// source file of the web package for those imports.
 func TestWebPackageIsFrameworkAgnostic(t *testing.T) {
 	const self = "validate_request_test.go" // holds the forbidden literals, so skip it
+	forbidden := []string{
+		`"net/http"`,
+		"gin-gonic",
+		`"github.com/kcmvp/goat/dsl"`,
+		`"github.com/kcmvp/goat/sqlx"`,
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -73,11 +80,10 @@ func TestWebPackageIsFrameworkAgnostic(t *testing.T) {
 			t.Fatal(err)
 		}
 		src := string(b)
-		if strings.Contains(src, `"net/http"`) {
-			t.Errorf("%s imports net/http; web must stay framework-agnostic", f)
-		}
-		if strings.Contains(src, "gin-gonic") {
-			t.Errorf("%s imports gin; web must stay framework-agnostic", f)
+		for _, bad := range forbidden {
+			if strings.Contains(src, bad) {
+				t.Errorf("%s contains %s; web must stay framework- and SQL-agnostic", f, bad)
+			}
 		}
 	}
 }

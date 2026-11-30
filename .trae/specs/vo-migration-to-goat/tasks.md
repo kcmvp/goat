@@ -115,7 +115,7 @@
   - view_field.go：
     - sealed interface `ViewField`（含 seal 方法 + Name/QualifiedName/JSONKey/Required/Validators 等只读方法）
     - 私有泛型 `field[T validator.FieldType]` 实现（含 scope/attr mapping/vfs 合并/typedJson/typedString 等方法）
-    - **构造器 `AttrField[T entity.Entity, V validator.FieldType](attr dsl.Attribute[T], vfs ...validator.ValidateFunc[V]) *field[V]`（核心）**：
+    - **构造器 `AttrField[T entity.Entity, V validator.FieldType](attr meta.Field, vfs ...any) *field[V]`（核心；`meta.Field` 为非泛型元数据接口）**：
       - QualifiedName = `new(T).TableName() + "." + Name()`（保留 Go 逻辑名大小写 2 段）
       - JSONKey = `utils.JSONKey(Name())`
       - **L1 自动注入**：`GlobalConstraintsFor(typeName[T], Name())` → Required 覆盖默认 true；MaxLength → MaxLength validator；Precision+Scale → Decimal/DecimalString validator；Extra 追加（签名不匹配 panic）
@@ -238,14 +238,14 @@
 
 ### 6A.1 内容清单
 - 新建 `goat/web/schema_for.go`：
-  - `type OverrideFunc func(attr any, f ViewField) (applied bool)`（**泛型擦除形态 = C-7-4 决策方式**：第一个参数 `attr any` 接收用户传的 `dsl.Attribute[T]` 句柄，内部用 `reflect.TypeOf(attr) == dslAttrOfCurrentField` 精确匹配 Attribute 句柄，不用字符串 QualifiedName 匹配；避免用户拼错字符串导致静默不生效）
+  - `type OverrideFunc func(attr any, f ViewField) (applied bool)`（**泛型擦除形态 = C-7-4 决策方式**：第一个参数 `attr any` 接收用户传的 `dsl.Attribute[T]` 句柄，内部断言为 `meta.Field` 并按 `Name()+Column()+Type()` 精确匹配（等价于原 `reflect.DeepEqual(attr())` 但无需具体类型参数 `T`），不用字符串 QualifiedName 匹配；避免用户拼错字符串导致静默不生效）
   - **typed helpers（显式写全 C-7-3/C-7-4 要求的全部 4 个，不引入 WithoutValidatorByName / predicate 版本）**：
-    - `OptionalAttr[T any](attr dsl.Attribute[T]) OverrideFunc`：命中 → 调用 ViewField 的 `.Optional()` 返回新对象（immutable）
-    - `RequiredAttr[T any](attr dsl.Attribute[T]) OverrideFunc`：命中 → 调用 `.Required()` 返回新对象
-    - **`WithoutAllValidators[T any](attr dsl.Attribute[T]) OverrideFunc`（C-7-3 核心全有或全无 API）**：命中 → 调用 `.WithoutAllValidators()` 清空该字段全部验证器，返回全新对象（immutable，原对象不变）
-    - **`WithValidatorsOf[T any, V validator.FieldType](attr dsl.Attribute[T], vfs ...validator.Validator[V]) OverrideFunc`（对应 3.2 新增场景）**：命中 → 调用 `.WithValidatorsOf(vfs...)`，追加阶段若出现 validator.Name 同名 → 仍走 C-7-2 dedup panic 策略，强制用户先加 `WithoutAllValidators` 再显式重写全部
+    - `OptionalAttr(attr meta.Field) OverrideFunc`：命中 → 调用 ViewField 的 `.Optional()` 返回新对象（immutable）
+    - `RequiredAttr(attr meta.Field) OverrideFunc`：命中 → 调用 `.Required()` 返回新对象
+    - **`WithoutAllValidators(attr meta.Field) OverrideFunc`（C-7-3 核心全有或全无 API）**：命中 → 调用 `.WithoutAllValidators()` 清空该字段全部验证器，返回全新对象（immutable，原对象不变）
+    - **`WithValidatorsOf[V validator.FieldType](attr meta.Field, vfs ...validator.Validator[V]) OverrideFunc`（对应 3.2 新增场景）**：命中 → 调用 `.WithValidatorsOf(vfs...)`，追加阶段若出现 validator.Name 同名 → 仍走 C-7-2 dedup panic 策略，强制用户先加 `WithoutAllValidators` 再显式重写全部
   - **`SchemaFor[T entity.Entity](overrides ...OverrideFunc) *Schema`**：
-    - `dsl.AttrsOf[T]()` 取全部 Attribute，对每个：
+    - `meta.AttrsOf[T]()` 取全部 Attribute（`dsl.AttrsOf` 为转发），对每个：
       - switch reflect.Kind/reflect.Type → 选择 string / *string / int / int8/16/32/64 / uint* / float32/64 / bool / time.Time / *time.Time / DecimalString 等 14+ 种具体类型
       - 不支持的 Kind（例如 interface / chan / func / ptr 非上述 time/string 情况）→ panic，消息包含字段名 + reflect.Type 字符串 + 建议；
       - 每种类型对应调 `AttrField[T, concreteType](attr)`；
@@ -301,14 +301,14 @@
 ## Task 6(C)：web ↔ sqlx 打通（FR-6）
 
 ### 6C.1 内容清单
-- 加固 `web.ToPO[T]` 现有签名：snake_case JSONKey → Attribute Name 匹配；缺失字段保持 present=false；不做任何验证（Save 钩子会自动校验）；
-- 新增 `web.VOFromAttrs[T](attrs ...dsl.Attribute[T]) VO`；
-- 新增 **`web.POFromValueObject[T](vo ValueObject, attrs ...dsl.Attribute[T]) (*sqlx.PO[T], error)`**：
+- 迁移并保留 `internal/bridge.ToPO[T]`（原 `web.ToPO`）现有签名：snake_case JSONKey → Attribute Name 匹配；缺失字段保持 present=false；不做任何验证（Save 钩子会自动校验）；
+- 新增 `web.VOFromAttrs[T](attrs ...meta.Field) VO`（保留在 `web`，`T` 仅用于无参回退注册表）；
+- 迁移并保留 **`internal/bridge.POFromValueObject[T](vo ValueObject, attrs ...dsl.Attribute[T]) (*sqlx.PO[T], error)`**（原 `web.POFromValueObject`；`web` 不再依赖 `sqlx`）：
   - 对每个 attr[i]：取 QualifiedName = `TableName.Name` 在 vo.Get(qualifiedName) 中查找 → 找不到尝试仅 Name；找到则 `po.Set(attr, v)`；
   - 类型不匹配返回 error。
 
 ### 6C.2 TR
-- **rule**：POFromValueObject 端到端：构造 ValueObject（含 orders.CustomerId 键）→ 成功生成 PO；po.Get(attr) == 期望值；
+- **rule**：`bridge.POFromValueObject` 端到端：构造 ValueObject（含 orders.CustomerId 键）→ 成功生成 PO；po.Get(attr) == 期望值；
 - **rule**：类型不匹配（VO 里是 string，attr.Type 是 int）→ 返回 error，不 panic。
 
 ### 6C.3 依赖：Task 5（ValueObject）、Task 6(B)（Save 钩子）
@@ -322,7 +322,7 @@
 - 在 testdata 下新增 `e2e_usage_test.go`（纯 Go 单测，不依赖真实 DB/HTTP）：
   1. 手写 MapConstraintProvider（模拟生成器产出的约束表）+ SetGlobalConstraintProvider；
   2. `ValidateRequest[models.Order](jsonBody, urlQueryParams)` → 拿到 ValueObject；
-  3. `POFromValueObject[models.Order](vo, dsl.AttrsOf[models.Order]()...)` → 拿到 PO；
+  3. `bridge.POFromValueObject[models.Order](vo, dsl.AttrsOf[models.Order]()...)` → 拿到 PO；
   4. `Save(mockDB, po)` 自动触发 Validate → mock DB 收到 SQL，断言调用链一次完整通过。
 - 错误路径：jsonBody 中 email 非法 → ValidateRequest 返回 ValidationError。
 
@@ -339,12 +339,14 @@
 ### 8.1 内容清单
 - `cd goat && go test ./... -race -cover` 全量跑通；
 - 分层依赖审查（对应 AC-8 rubric）：
-  - `go list -deps ./validator` 输出不应包含 dsl / web / sqlx / cmd / internal/generator 包路径；
-  - `go list -deps ./dsl` 输出不应包含 validator / web / sqlx；
-  - `go list -deps ./web` 输出不应包含 cmd / internal/generator；
-  - `go list -deps ./sqlx` 输出不应包含 web / cmd / internal/generator（允许 validator 单向引用）；
+  - `go list -deps ./validator` 输出不应包含 dsl / meta / web / sqlx / cmd / internal/generator 包路径；
+  - `go list -deps ./internal/meta` 输出不应包含 dsl / validator / web / sqlx；
+  - `go list -deps ./dsl` 输出不应包含 validator / web / sqlx（允许 internal/meta）；
+  - `go list -deps ./web` 输出不应包含 dsl / sqlx / cmd / internal/generator（允许 internal/meta / validator）；
+  - `go list -deps ./sqlx` 输出不应包含 web / cmd / internal/generator（允许 dsl / internal/meta / validator 单向引用）；
+  - `go list -deps ./internal/bridge` 允许同时包含 web + dsl + sqlx（唯一胶水层）；
 - git diff 对比 Mapping 接口 + 生成器：
-  - `dsl/dsl.go` 的 Mapping[T] 接口签名 diff = 0；
+  - `dsl.Mapping` 为 `meta.Mapping` 别名，接口签名（4 方法）diff = 0；
   - `internal/generator/**` + `cmd/strsql/**` diff = 0（本阶段零修改）。
 
 ### 8.2 TR

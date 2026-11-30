@@ -20,15 +20,3 @@ func TestVOFromAndPut(t *testing.T) {
 		t.Fatalf("unexpected value: %#v", vo["id"])
 	}
 }
-
-func TestToPO(t *testing.T) {
-	vo := VO{}
-	vo = Put(vo, models.OrderSch.ID(), "ORD-1")
-	po, err := ToPO[models.Order](vo, Name("CustomerID"), Name("Status"), Name("IsPaid"), Name("CreatedAt"))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if po.Table() != "orders" {
-		t.Fatalf("unexpected table: %s", po.Table())
-	}
-}

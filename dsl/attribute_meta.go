@@ -1,109 +1,48 @@
 package dsl
 
 import (
-	"reflect"
-	"sync"
-
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/internal/meta"
 )
 
-type AttributeMeta struct {
-	IsPrimaryKey bool
-	IsUnique     bool
-	IsJSON       bool
-	IsBLOB       bool
+// AttributeMeta carries the structural flags attached to one generated attribute.
+// It is an alias of meta.AttributeMeta so generated code can keep referring to
+// dsl.AttributeMeta unchanged.
+type AttributeMeta = meta.AttributeMeta
+
+// RegisterAttributeMeta records the AttributeMeta of one attribute.
+// It forwards to the neutral meta package so registration and lookup share one store.
+func RegisterAttributeMeta[T entity.Entity](attr Attribute[T], m AttributeMeta) {
+	meta.RegisterAttributeMeta[T](meta.Attribute[T](attr), m)
 }
 
-type metaKey struct {
-	attrType reflect.Type
-	attrName string
-}
-
-var (
-	attrMetaMu     sync.RWMutex
-	attrMetaByType = make(map[reflect.Type]map[metaKey]AttributeMeta)
-)
-
-func RegisterAttributeMeta[T entity.Entity](attr Attribute[T], meta AttributeMeta) {
-	entityType := reflect.TypeOf((*T)(nil)).Elem()
-	m := attr()
-	key := metaKey{
-		attrType: reflect.TypeOf(attr),
-		attrName: m.Name(),
-	}
-	attrMetaMu.Lock()
-	defer attrMetaMu.Unlock()
-	if _, ok := attrMetaByType[entityType]; !ok {
-		attrMetaByType[entityType] = make(map[metaKey]AttributeMeta)
-	}
-	attrMetaByType[entityType][key] = meta
-}
-
+// AttributeMetaOf returns the AttributeMeta recorded for attr, if any.
 func AttributeMetaOf[T entity.Entity](attr Attribute[T]) (AttributeMeta, bool) {
-	entityType := reflect.TypeOf((*T)(nil)).Elem()
-	m := attr()
-	key := metaKey{
-		attrType: reflect.TypeOf(attr),
-		attrName: m.Name(),
-	}
-	attrMetaMu.RLock()
-	defer attrMetaMu.RUnlock()
-	mp, ok := attrMetaByType[entityType]
-	if !ok {
-		return AttributeMeta{}, false
-	}
-	v, found := mp[key]
-	return v, found
+	return meta.AttributeMetaOf[T](meta.Attribute[T](attr))
 }
 
+// PrimaryKeysOf returns the attributes of T flagged as primary keys (nil when none).
 func PrimaryKeysOf[T entity.Entity]() []Attribute[T] {
-	entityType := reflect.TypeOf((*T)(nil)).Elem()
-	attrs, ok := AttrsOf[T]()
-	if !ok {
+	as := meta.PrimaryKeysOf[T]()
+	if as == nil {
 		return nil
 	}
-	attrMetaMu.RLock()
-	defer attrMetaMu.RUnlock()
-	mp, found := attrMetaByType[entityType]
-	if !found {
-		return nil
+	out := make([]Attribute[T], len(as))
+	for i, a := range as {
+		out[i] = Attribute[T](a)
 	}
-	var res []Attribute[T]
-	for _, a := range attrs {
-		m := a()
-		key := metaKey{
-			attrType: reflect.TypeOf(a),
-			attrName: m.Name(),
-		}
-		if meta, ok := mp[key]; ok && meta.IsPrimaryKey {
-			res = append(res, a)
-		}
-	}
-	return res
+	return out
 }
 
+// UniqueAttrsOf returns the attributes of T flagged as unique (nil when none).
 func UniqueAttrsOf[T entity.Entity]() []Attribute[T] {
-	entityType := reflect.TypeOf((*T)(nil)).Elem()
-	attrs, ok := AttrsOf[T]()
-	if !ok {
+	as := meta.UniqueAttrsOf[T]()
+	if as == nil {
 		return nil
 	}
-	attrMetaMu.RLock()
-	defer attrMetaMu.RUnlock()
-	mp, found := attrMetaByType[entityType]
-	if !found {
-		return nil
+	out := make([]Attribute[T], len(as))
+	for i, a := range as {
+		out[i] = Attribute[T](a)
 	}
-	var res []Attribute[T]
-	for _, a := range attrs {
-		m := a()
-		key := metaKey{
-			attrType: reflect.TypeOf(a),
-			attrName: m.Name(),
-		}
-		if meta, ok := mp[key]; ok && meta.IsUnique {
-			res = append(res, a)
-		}
-	}
-	return res
+	return out
 }

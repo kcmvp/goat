@@ -21,7 +21,7 @@ func Field[V validator.FieldType](name string, vfs ...any) *field[V] {
 		jsonKey:       utils.JSONKey(name),
 		required:      true,
 	}
-	f.validators = mergeValidators(name, eraseValidators[V](vfs...))
+	f.validators = validator.MergeValidators(name, validator.Erase[V](vfs...))
 	return f
 }
 

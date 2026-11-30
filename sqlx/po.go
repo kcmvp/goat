@@ -6,7 +6,9 @@ import (
 
 	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/internal/meta"
 	"github.com/kcmvp/goat/record"
+	"github.com/kcmvp/goat/validator"
 )
 
 type PO[T entity.Entity] struct {
@@ -22,7 +24,7 @@ type poField struct {
 
 	// validators holds the L1 (DDL) validators derived from the ConstraintProvider
 	// at PO construction time. They are run automatically by Validate / Save.
-	validators []erasedPOValidator
+	validators []validator.Erased
 
 	present bool
 	val     any
@@ -47,7 +49,7 @@ func POOf[T entity.Entity](attrs ...dsl.Attribute[T]) *PO[T] {
 			name:       m.Name(),
 			column:     m.Column(),
 			typ:        m.Type(),
-			validators: poValidatorsFor(typeName[T](), m.Name(), m.Type()),
+			validators: validator.L1Validators(meta.TypeName[T](), m.Name(), m.Type()),
 		}
 		po.order = append(po.order, f.column)
 		po.byName[f.name] = f.column

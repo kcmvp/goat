@@ -3,9 +3,6 @@ package web
 import (
 	"fmt"
 
-	"github.com/kcmvp/goat/dsl"
-	"github.com/kcmvp/goat/entity"
-	"github.com/kcmvp/goat/sqlx"
 	"github.com/kcmvp/goat/utils"
 )
 
@@ -45,51 +42,6 @@ func (n Name) Name() string {
 
 func Map(vo VO) map[string]any {
 	return map[string]any(vo)
-}
-
-// ToPO converts a web VO into a persistence PO using the registered DSL attributes of `T`.
-//
-// The conversion rule is:
-//
-// - input VO keys are matched by `snake_case(Mapping.Name())`
-// - matched values are mapped back to logical names (`Mapping.Name()`)
-// - the final binding is delegated to `sqlx.POFromMap`
-//
-// This keeps JSON naming isolated in `web` while `sqlx` continues to work with schema logical names.
-//
-// `ignores` are also matched by the same normalized key rule.
-// For example, both `web.Name("CreatedAt")` and `web.Name("created_at")` ignore the same field.
-func ToPO[T entity.Entity](vo VO, ignores ...Attribute) (*sqlx.PO[T], error) {
-	attrs, ok := dsl.AttrsOf[T]()
-	if !ok || len(attrs) == 0 {
-		return nil, fmt.Errorf("web: no registered attributes for %T", *new(T))
-	}
-
-	ignored := map[string]struct{}{}
-	for _, v := range ignores {
-		ignored[utils.JSONKey(v.Name())] = struct{}{}
-	}
-
-	out := make([]dsl.Attribute[T], 0, len(attrs))
-	for _, a := range attrs {
-		if _, ok := ignored[utils.JSONKey(a().Name())]; ok {
-			continue
-		}
-		out = append(out, a)
-	}
-
-	m := map[string]any{}
-	for _, attr := range out {
-		meta := attr()
-		key := utils.JSONKey(meta.Name())
-		v, ok := vo[key]
-		if !ok {
-			continue
-		}
-		m[meta.Name()] = v
-	}
-
-	return sqlx.POFromMap[T](m, out...)
 }
 
 // VOFrom constructs a JSON-facing View Object from a list of schema attributes.

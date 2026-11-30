@@ -7,8 +7,8 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/internal/meta"
 	"github.com/kcmvp/goat/utils"
 	"github.com/kcmvp/goat/validator"
 )
@@ -55,12 +55,12 @@ type field[T validator.FieldType] struct {
 	array         bool
 	object        bool
 	nested        *Schema
-	validators    []erasedValidator
+	validators    []validator.Erased
 }
 
 var _ fieldRuntime = (*field[string])(nil)
 
-// AttrField builds a ViewField backed by a generated DSL Attribute.
+// AttrField builds a ViewField backed by generated field metadata (meta.Field).
 //
 // It performs the three-layer merge described by FR-1.1:
 //
@@ -69,12 +69,11 @@ var _ fieldRuntime = (*field[string])(nil)
 //   - L3: chainable overrides applied afterwards (Optional / Required / WithoutAllValidators / ...).
 //
 // It fails fast on a type mismatch between the attribute and V, and on duplicate validator names.
-func AttrField[T entity.Entity, V validator.FieldType](attr dsl.Attribute[T], vfs ...any) *field[V] {
-	m := attr()
-	name := m.Name()
+func AttrField[T entity.Entity, V validator.FieldType](attr meta.Field, vfs ...any) *field[V] {
+	name := attr.Name()
 	checkFieldName(name)
 
-	got := m.Type()
+	got := attr.Type()
 	want := fieldValueType[V]()
 	if got != want {
 		panic(fmt.Sprintf(
@@ -91,14 +90,14 @@ func AttrField[T entity.Entity, V validator.FieldType](attr dsl.Attribute[T], vf
 	}
 
 	// L1: DDL constraints.
-	var l1 []erasedValidator
-	if fc, ok := validator.GlobalConstraintsFor(typeName[T](), name); ok {
+	var l1 []validator.Erased
+	if fc, ok := validator.GlobalConstraintsFor(meta.TypeName[T](), name); ok {
 		f.required = fc.Required
-		l1 = injectL1[V](name, fc)
+		l1 = validator.L1Validators(meta.TypeName[T](), name, want)
 	}
 
 	// L2: explicit validators, merged with L1 under a single dedup pass (C-7-2).
-	f.validators = mergeValidators(name, l1, eraseValidators[V](vfs...))
+	f.validators = validator.MergeValidators(name, l1, validator.Erase[V](vfs...))
 	return f
 }
 
@@ -117,7 +116,7 @@ func (f *field[T]) IsObject() bool { return f.object }
 func (f *field[T]) ValidatorNames() []string {
 	names := make([]string, 0, len(f.validators))
 	for _, v := range f.validators {
-		names = append(names, v.name)
+		names = append(names, v.Name)
 	}
 	return names
 }
@@ -130,8 +129,8 @@ func (f *field[T]) seal() {}
 func (f *field[T]) validate(v any) []error {
 	var errs []error
 	for _, val := range f.validators {
-		if err := val.fn(v); err != nil {
-			errs = append(errs, wrapValidatorError(val.name, err))
+		if err := val.Fn(v); err != nil {
+			errs = append(errs, wrapValidatorError(val.Name, err))
 		}
 	}
 	return errs
@@ -248,7 +247,7 @@ func (f *field[T]) decodeRaw(s string) (any, error) {
 // clone returns a deep-copied *field so that every L3 override stays a pure function (C-7-4).
 func (f *field[T]) clone() *field[T] {
 	c := *f
-	c.validators = make([]erasedValidator, len(f.validators))
+	c.validators = make([]validator.Erased, len(f.validators))
 	copy(c.validators, f.validators)
 	return &c
 }
@@ -278,17 +277,17 @@ func (f *field[T]) WithoutAllValidators() *field[T] {
 // interface so SchemaFor overrides can apply them without knowing the concrete
 // value type V. They are the only way to reach those transforms generically.
 
-func (f *field[T]) overrideOptional() ViewField  { return f.Optional() }
-func (f *field[T]) overrideRequired() ViewField  { return f.Required() }
-func (f *field[T]) overrideStripped() ViewField  { return f.WithoutAllValidators() }
+func (f *field[T]) overrideOptional() ViewField { return f.Optional() }
+func (f *field[T]) overrideRequired() ViewField { return f.Required() }
+func (f *field[T]) overrideStripped() ViewField { return f.WithoutAllValidators() }
 
 // WithValidatorsOf returns a new field with the given validators appended under the same dedup rule as L2.
 func (f *field[T]) WithValidatorsOf(vfs ...validator.Validator[T]) *field[T] {
 	c := f.clone()
-	extra := make([]erasedValidator, 0, len(vfs))
+	extra := make([]validator.Erased, 0, len(vfs))
 	for _, v := range vfs {
 		vv := v
-		extra = append(extra, erasedValidator{name: vv.Name(), fn: func(a any) error {
+		extra = append(extra, validator.Erased{Name: vv.Name(), Fn: func(a any) error {
 			tv, ok := a.(T)
 			if !ok {
 				return validator.ErrTypeMismatch
@@ -296,7 +295,7 @@ func (f *field[T]) WithValidatorsOf(vfs ...validator.Validator[T]) *field[T] {
 			return vv.Validate(tv)
 		}})
 	}
-	c.validators = mergeValidators(f.name, c.validators, extra)
+	c.validators = validator.MergeValidators(f.name, c.validators, extra)
 	return c
 }
 

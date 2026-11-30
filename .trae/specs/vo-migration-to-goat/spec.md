@@ -126,8 +126,8 @@ goat 内新增独立子包 `validator`：
 
 在 goat `web` 包内新增 sealed interface `ViewField`、泛型实现 `field[T validator.FieldType]`、与核心构造器：
 
-- FR-1.1 **`AttrField[T entity.Entity, V validator.FieldType](attr dsl.Attribute[T], vfs ...validator.ValidateFunc[V]) *field[V]`**（核心构造器）：
-  - 从 attr() 一次性取 Mapping 元数据；Type() ≠ reflect.TypeOf(*new(V)) → panic fail-fast；
+- FR-1.1 **`AttrField[T entity.Entity, V validator.FieldType](attr meta.Field, vfs ...any) *field[V]`**（核心构造器）：
+  - 从 `attr` 取 `Name()` / `Type()` 元数据；`Type()` ≠ reflect.TypeOf(*new(V)) → panic fail-fast；
   - **QualifiedName（ValueObject 内部存储键）2 段命名 = `TableName().Name()`，保留 Go 逻辑名大小写**（如 `orders.CustomerId`，非 snake）；
   - **JSONKey（HTTP 入参匹配 + 对外 JSON 序列化键）= snake_case(Name())**，双命名严格解耦；
   - **L1 ConstraintProvider + AttributeMeta 合并（Required 真值推导）**：
@@ -141,7 +141,7 @@ goat 内新增独立子包 `validator`：
 - FR-1.2 `Field[V](name string, vfs ...)` 纯视图字段（scope 空、qualifiedName = name、不经过 Provider、用于 query string 等非持久字段）。
 - FR-1.3 复合字段构造器：`ArrayField[V]` / `ObjectField(name, nested)` / `ArrayOfObjectField(name, nested)`。
 - FR-1.4 fail-fast 规则：字段名含 `.` 或 `#` → panic；Schema 构造时 Name 或 QualifiedName 重复 → panic；validator name 合并时重复 → panic。
-- FR-1.5 私有 helper：`typedJson[T](gjson.Result) mo.Result[T]` / `typedString[T](s string) mo.Result[T]` / 去重 validator name 辅助 / `typeName[T]() string`。
+- FR-1.5 私有 helper：`typedJson[T](gjson.Result) mo.Result[T]` / `typedString[T](s string) mo.Result[T]` / `fieldValueType[V]()`；「实体类型名」与「去重 validator name」已下沉到中性包 `meta.TypeName[T]()` 与 `validator.MergeValidators`。
 
 ### FR-2：Schema 蓝图 + Validate 管线（S1 Web 自动校验入口）
 
@@ -170,10 +170,11 @@ goat 内新增独立子包 `validator`：
 ### FR-4：SchemaFor[T] 一键构造（批量派生 + L3 override）
 
 - FR-4.1 `OverrideFunc` 抽象 + typed helpers：
-  - `OptionalAttr[T](attr dsl.Attribute[T])` / `RequiredAttr[T](attr dsl.Attribute[T])`：按 Attribute 命中后覆盖；
-  - `WithValidatorsOf[T, V](attr dsl.Attribute[T], vfs ...validator.ValidateFunc[V])`：类型安全追加 validators，重名 panic。
+  - `OptionalAttr(attr meta.Field)` / `RequiredAttr(attr meta.Field)` / `WithoutAllValidators(attr meta.Field)`：按 Attribute 元数据（Name/Column/Type）命中后覆盖；
+  - `WithValidatorsOf[V validator.FieldType](attr meta.Field, vfs ...validator.Validator[V])`：类型安全追加 validators，重名 panic。
+  - 说明：`meta.Field` 为**非泛型**导出接口（`Name/Column/Type`），因为 Go 无法从「具体泛型类型」`dsl.Attribute[T]` 推导「参数化接口」的类型参数；故这些 helper 不再携带 `T` 类型参数（`T` 原本也只由 `attr` 推导，无额外约束力）。
 - FR-4.2 **`SchemaFor[T](overrides ...OverrideFunc) *Schema`**：
-  - 从 `dsl.AttrsOf[T]()` 取全部 Attribute，switch reflect.Kind/Type → 逐个调对应 `AttrField[T, concreteType](attr)`；
+  - 从 `meta.AttrsOf[T]()` 取全部 Attribute（`dsl.AttrsOf` 为 `meta.AttrsOf` 的转发，注册表同一份），switch reflect.Kind/Type → 逐个调对应 `AttrField[T, concreteType](attr)`；
   - 不支持的 Kind（Ptr 等非 time.Time struct）→ panic 说明字段名 + 建议；
   - 应用 overrides 后 `WithFields(...)` 组装；空 overrides 场景可按 T 做一次生成后 sync.Map 缓存（热路径加速）。
 - FR-4.3 SchemaFor 的 Required 行为：默认 true，但 Provider 返回的 Required=false（DDL 里是 nullable/default）时自动为 Optional，正好对应「默认 true + 读取 DDL nullable」策略。
@@ -197,11 +198,13 @@ goat 内新增独立子包 `validator`：
 
 ### FR-6：web ↔ sqlx 打通（VO → PO 互转 + ValueObject → PO）
 
-- FR-6.1 保留并加固现有 `web.ToPO[T](vo VO, ignores ...Attribute)`：
+> 解耦后：`web` 不再持有任何返回 `*sqlx.PO` 的函数（`web` 严禁依赖 `sqlx`）。以下转换统一由 `internal/bridge` 包（唯一同时依赖 web + sqlx 的胶水层；置于 `internal/` 下，对库使用者完全不可见）提供。
+
+- FR-6.1 迁移并保留 `bridge.ToPO[T](vo VO, ignores ...Attribute)`（原 `web.ToPO`）：
   - 生成的 PO 在落库时会自动走 S2 Validate，所以 ToPO 只负责键匹配，不负责校验；
   - snake_case JSONKey → Attribute Name 匹配；缺失字段保持 present=false，让 DB 默认值接管。
-- FR-6.2 新增 `web.VOFromAttrs[T](attrs ...dsl.Attribute[T]) VO`。
-- FR-6.3 新增 **`web.POFromValueObject[T](vo ValueObject, attrs ...dsl.Attribute[T]) (*sqlx.PO[T], error)`**：
+- FR-6.2 新增 `web.VOFromAttrs[T](attrs ...meta.Field) VO`（保留在 `web`；`T` 仅用于无参时回退注册表）。
+- FR-6.3 迁移并保留 **`bridge.POFromValueObject[T](vo ValueObject, attrs ...dsl.Attribute[T]) (*sqlx.PO[T], error)`**（原 `web.POFromValueObject`）：
   - 用 QualifiedName `"orders.CustomerId"` 或最后一段 Name 在 VO 内部查找 → 找到后 `po.Set(attr, v)`；
   - 方便 SchemaFor → Validate → PO → Save 一条链无缝调用。
 
@@ -213,13 +216,16 @@ goat 内新增独立子包 `validator`：
 
 | 包 | 可依赖 | 禁止依赖 |
 |----|--------|----------|
+| `entity` | stdlib | 全部 |
+| `internal/meta`（新增，中立字段元数据包；对库使用者不可见） | entity + stdlib(reflect/sync) | dsl / validator / web / sqlx |
 | `validator` | stdlib + samber/lo/mo + tidwall/match（已批准引入） | 绝对禁止 dsl / web / sqlx / cmd |
-| `dsl` | stdlib + entity | 禁止 validator / web / sqlx / database/sql |
-| `web` | dsl + entity + sqlx(仅类型引用) + validator + utils + samber + tidwall/gjson | 禁止 cmd / internal/generator |
-| `sqlx` | dsl + entity + validator(只用于 PO.Validate，需打破原 NFR 表中"禁止 validator" 的旧规，本 spec 修正) + persistent + database/sql | 禁止 web / cmd / internal/generator |
+| `dsl` | stdlib + entity + internal/meta | 禁止 validator / web / sqlx / database/sql |
+| `web` | entity + internal/meta + validator + utils + samber + tidwall/gjson | 禁止 dsl / sqlx / cmd / internal/generator |
+| `sqlx` | dsl + entity + internal/meta + validator(只用于 PO.Validate，需打破原 NFR 表中"禁止 validator" 的旧规，本 spec 修正) + persistent + database/sql | 禁止 web / cmd / internal/generator |
+| `internal/bridge`（新增，唯一同时依赖 web + sqlx 的胶水包；对库使用者不可见） | web + dsl + sqlx + entity + utils | 禁止 cmd / internal/generator |
 | `internal/generator` | dsl + entity + 模板 | 禁止 validator / web / sqlx（本阶段不修改生成器，故不会出现依赖） |
 
-> ⚠️ 本 spec 修正：sqlx 为了实现 PO.Validate/Save 钩子，**允许引入 `validator` 只读包**，调用 `validator.GlobalConstraintsFor` 和 validators 执行；禁止反向 `validator → sqlx`。
+> ⚠️ 本 spec 修正：① 为达成「外部层与 SQL 层解耦」，字段元数据（`Mapping` / `Attribute` 原始句柄 / 注册表 / `AttributeMeta`）下沉到中立包 `internal/meta`，`web` 改为**只依赖 `internal/meta`**、**不再依赖 `dsl` / `sqlx`**（原表允许的 `web → dsl/sqlx` 收紧为禁止）；返回 `*sqlx.PO` 的 `POFromValueObject` / `ToPO` 迁移到 `internal/bridge` 包（唯一同时依赖 web + sqlx 的胶水层）。二者均置于 `internal/` 下，属实现细节，对库使用者完全透明（用户仍通过 `dsl` 的别名/转发访问元数据，无需 import `internal/meta` 或 `internal/bridge`）。② sqlx 为了实现 PO.Validate/Save 钩子，**允许引入 `validator` 只读包**，调用 `validator.GlobalConstraintsFor` 和 validators 执行；禁止反向 `validator → sqlx`。
 
 ### NFR-2 Fail-Fast 边界
 
@@ -244,7 +250,7 @@ goat 内新增独立子包 `validator`：
 
 ### 约束 (Constraints)
 
-- **C-1 Mapping 接口零改造 + _sch 结构体零改造**：dsl.Mapping 保持 Name/Column/Type/seal 四方法；Attribute 注册仍走 `dsl.Of`。
+- **C-1 Mapping 接口零改造 + _sch 结构体零改造**：`dsl.Mapping` 为 `meta.Mapping` 的类型别名，保持 Name/Column/Type/seal 四方法；`dsl.Attribute[T]` 为携带 SQL 方法的具名类型（`type Attribute[T] meta.Attribute[T]`）；Attribute 注册仍走 `dsl.Of`（转发到 `meta.Of`，注册表同一份）。
 - **C-2 entity.Entity 契约零改造**：TableName() 是唯一持久化身份派生来源。
 - **C-3 QualifiedName 固定 2 段（TableName + Go 逻辑名）**，对外 JSON 用 JSONKey snake_case（您已决策）。
 - **C-4 SchemaFor 默认 Required=true，但会被 L1 Provider 返回的 Required=false 自动覆盖**（您已决策）。
@@ -380,17 +386,17 @@ goat 内新增独立子包 `validator`：
 
 ### AC-7 web ↔ sqlx 打通链路 (rule)
 证据: 端到端一条链测试
-- `ValidateRequest[Order]()` 成功 → `POFromValueObject[Order](vo, AttrsOf[Order]()...)` → `Save(ctx, po)` 全流程通过一次（不需要真实 DB，可用 mock，但三个函数必须都被调用且不报错）。
+- `ValidateRequest[Order]()` 成功 → `bridge.POFromValueObject[Order](vo, AttrsOf[Order]()...)` → `Save(ctx, po)` 全流程通过一次（不需要真实 DB，可用 mock，但三个函数必须都被调用且不报错）。
 
 ### AC-8 分层依赖不违规 (rubric, 0-2, threshold ≥ 2)
 证据: 手工 import 审查 + go list -deps
-- Score 2: validator 零业务包；dsl 零 validator/web/sqlx；web 零 cmd/generator；sqlx 仅依赖 validator 的 accessor，不形成循环依赖。
+- Score 2: validator 零业务包；dsl 零 validator/web/sqlx；**web 零 dsl/sqlx（只依赖 meta/validator）**；sqlx 仅依赖 validator 的 accessor，不形成循环依赖。
 - Score 1: 存在一处轻微的循环依赖风险但已显式说明规避。
 - Score 0: ≥ 2 处违规。
 
 ### AC-9 dsl.Mapping 接口 + *_sch 结构体零改造 (rule)
 证据: git diff
-- `dsl/dsl.go` 中 Mapping[T] 接口签名 4 方法不变；
+- `dsl.Mapping` 为 `meta.Mapping` 的类型别名，接口签名 4 方法（Name/Column/Type/seal）不变；接口定义实体从 `dsl/dsl.go` 迁至中立包 `internal/meta/attribute.go`；
 - `internal/generator/*.go` + `schema.tmpl` 本阶段不做任何变更（下一阶段自动生成约束表可在后续 spec 中单独安排）。
 
 ---
@@ -401,8 +407,10 @@ goat 内新增独立子包 `validator`：
 |------|------|
 | VO (View Object) | HTTP 边界 map[string]any，键 snake_case JSONKey；goat 已存在 [web.VO](file:///Users/kcmvp/sandbox/goat/web/vo.go#L12) |
 | PO (Persist Object) | 持久化对象，present/null/omit 语义；扩展 FR-5 后新增 validators 缓存 + Validate 方法 |
-| Attribute[T] | goat DSL 已有的列句柄 func() Mapping[T] |
-| Mapping[T] | goat DSL 已有的三字段元数据接口 |
+| Attribute[T] | 字段列句柄。原始句柄 `meta.Attribute[T]`（`func() Mapping[T]`）位于中立包 `internal/meta`；`dsl.Attribute[T]` 是在其上附加 SQL 方法的具名类型 |
+| Mapping[T] | 三字段元数据接口 `Name/Column/Type`（+ `seal`）；定义实体在 `internal/meta`（`dsl.Mapping` 为其别名） |
+| meta.Field | 中立包 `internal/meta` 的**非泛型**导出接口 `Name()/Column()/Type()`，供 `web` 等外部层读取字段元数据而不依赖 SQL 包 |
+| internal/bridge | 唯一同时依赖 `web` + `dsl` + `sqlx` 的胶水包（`POFromValueObject` / `ToPO`），置于 `internal/` 下对库使用者不可见 |
 | QualifiedName | ValueObject 内部存储键：TableName + Go 逻辑名（2 段，保留大小写） |
 | JSONKey | snake_case(Name())，JSON 输入/输出 统一使用 |
 | ConstraintProvider | L1 DDL 约束来源抽象接口，本阶段默认 MapConstraintProvider 手写 |

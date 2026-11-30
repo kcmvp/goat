@@ -5,14 +5,14 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/internal/meta"
 	"github.com/kcmvp/goat/validator"
 )
 
 // OverrideFunc is a single L3 override applied to a field derived by SchemaFor.
 //
-// It is invoked once per field with the field's generated dsl.Attribute[T] handle
+// It is invoked once per field with the field's generated meta.Attribute[T] handle
 // (boxed as any so the field's value type stays erased here) and the current
 // ViewField. It returns the possibly-new ViewField and whether it applied.
 //
@@ -35,38 +35,44 @@ type overridableViewField interface {
 
 var _ overridableViewField = (*field[string])(nil)
 
+// sameAttr reports whether two attribute handles address the same field, comparing
+// the exported metadata (Name / Column / Type). It replaces the previous
+// `reflect.DeepEqual(attr())` comparison, which needed the concrete type parameter T.
+func sameAttr(a, b meta.Field) bool {
+	return a.Name() == b.Name() && a.Column() == b.Column() && a.Type() == b.Type()
+}
+
 // OptionalAttr returns an OverrideFunc that marks the field backed by attr as optional.
-// The attribute handle is matched by identity, so a typo is rejected at compile time.
-func OptionalAttr[T entity.Entity](attr dsl.Attribute[T]) OverrideFunc {
+// The attribute handle is matched by metadata, so a typo is rejected at compile time.
+func OptionalAttr(attr meta.Field) OverrideFunc {
 	return overrideOnAttr(attr, func(f overridableViewField) ViewField { return f.overrideOptional() })
 }
 
 // RequiredAttr returns an OverrideFunc that marks the field backed by attr as required.
-func RequiredAttr[T entity.Entity](attr dsl.Attribute[T]) OverrideFunc {
+func RequiredAttr(attr meta.Field) OverrideFunc {
 	return overrideOnAttr(attr, func(f overridableViewField) ViewField { return f.overrideRequired() })
 }
 
 // WithoutAllValidators returns an OverrideFunc that clears every validator of the field
 // backed by attr (C-7-3: all-or-nothing).
-func WithoutAllValidators[T entity.Entity](attr dsl.Attribute[T]) OverrideFunc {
+func WithoutAllValidators(attr meta.Field) OverrideFunc {
 	return overrideOnAttr(attr, func(f overridableViewField) ViewField { return f.overrideStripped() })
 }
 
 // WithValidatorsOf returns an OverrideFunc that appends the given validators to the field
 // backed by attr. The append path keeps the L2 dedup rule (C-7-2): a duplicate validator
 // name panics, so callers must combine it with WithoutAllValidators to fully rewrite.
-func WithValidatorsOf[T entity.Entity, V validator.FieldType](attr dsl.Attribute[T], vfs ...validator.Validator[V]) OverrideFunc {
-	want := attr()
+func WithValidatorsOf[V validator.FieldType](attr meta.Field, vfs ...validator.Validator[V]) OverrideFunc {
 	return func(attrAny any, f ViewField) (ViewField, bool) {
-		cur, ok := attrAny.(dsl.Attribute[T])
-		if !ok || !reflect.DeepEqual(want, cur()) {
+		cur, ok := attrAny.(meta.Field)
+		if !ok || !sameAttr(attr, cur) {
 			return f, false
 		}
 		fv, ok := f.(*field[V])
 		if !ok {
 			panic(fmt.Sprintf(
 				"Fail-Fast: web.WithValidatorsOf: field %s is %s but validators expect %s",
-				want.Name(), reflect.TypeOf(f), fieldValueType[V]()))
+				attr.Name(), reflect.TypeOf(f), fieldValueType[V]()))
 		}
 		return fv.WithValidatorsOf(vfs...), true
 	}
@@ -76,11 +82,10 @@ func WithValidatorsOf[T entity.Entity, V validator.FieldType](attr dsl.Attribute
 // when it is derived from the same attribute handle: the attribute's metadata
 // (Name / Column / Type) is compared rather than a caller-supplied string, so the
 // compiler already guarantees the handle is a real generated Attribute[T].
-func overrideOnAttr[T entity.Entity](attr dsl.Attribute[T], apply func(overridableViewField) ViewField) OverrideFunc {
-	want := attr()
+func overrideOnAttr(attr meta.Field, apply func(overridableViewField) ViewField) OverrideFunc {
 	return func(attrAny any, f ViewField) (ViewField, bool) {
-		cur, ok := attrAny.(dsl.Attribute[T])
-		if !ok || !reflect.DeepEqual(want, cur()) {
+		cur, ok := attrAny.(meta.Field)
+		if !ok || !sameAttr(attr, cur) {
 			return f, false
 		}
 		ov, ok := f.(overridableViewField)
@@ -98,7 +103,7 @@ func overrideOnAttr[T entity.Entity](attr dsl.Attribute[T], apply func(overridab
 // struct, ...) fails fast. Overrides are then applied in order to every field, each
 // returning a fresh ViewField (immutable), and the result is assembled with WithFields.
 func SchemaFor[T entity.Entity](overrides ...OverrideFunc) *Schema {
-	attrs, ok := dsl.AttrsOf[T]()
+	attrs, ok := meta.AttrsOf[T]()
 	if !ok {
 		panic(fmt.Sprintf("Fail-Fast: web.SchemaFor: no registered attributes for %T", *new(T)))
 	}
@@ -119,9 +124,8 @@ func SchemaFor[T entity.Entity](overrides ...OverrideFunc) *Schema {
 // schemaFieldFor maps one attribute to a ViewField by dispatching on its declared
 // Go type. Only the validator.FieldType union (numbers, string, bool, time.Time) is
 // supported; anything else panics with the field name and a hint.
-func schemaFieldFor[T entity.Entity](attr dsl.Attribute[T]) ViewField {
-	m := attr()
-	typ := m.Type()
+func schemaFieldFor[T entity.Entity](attr meta.Attribute[T]) ViewField {
+	typ := attr.Type()
 
 	if typ == reflect.TypeOf(time.Time{}) {
 		return AttrField[T, time.Time](attr)
@@ -160,6 +164,6 @@ func schemaFieldFor[T entity.Entity](attr dsl.Attribute[T]) ViewField {
 		panic(fmt.Sprintf(
 			"Fail-Fast: web.SchemaFor: unsupported type %s for field %s; "+
 				"only string/bool/number/time.Time are supported (pointers and other structs are not)",
-			typ, m.Name()))
+			typ, attr.Name()))
 	}
 }

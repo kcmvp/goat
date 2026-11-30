@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/kcmvp/goat/entity"
+	"github.com/kcmvp/goat/internal/meta"
 )
 
 // Generated Schema Metadata
@@ -15,39 +16,47 @@ import (
 // Generated model packages typically expose entity fields by calling this helper once per column.
 // Most end users consume the returned `Attribute` values indirectly through generated variables.
 func Of[T entity.Entity](name, column string, typ reflect.Type) Attribute[T] {
-	attr := func() Mapping[T] {
-		return mapping[T]{
-			name:   name,
-			column: column,
-			typ:    typ,
-		}
-	}
-	registerAttribute[T](name, column, attr)
-	return attr
+	return Attribute[T](meta.Of[T](name, column, typ))
 }
 
+// AttrsOf returns the attributes registered for T, in declaration order.
 func AttrsOf[T entity.Entity]() ([]Attribute[T], bool) {
-	return attrsOf[T]()
+	as, ok := meta.AttrsOf[T]()
+	if !ok {
+		return nil, false
+	}
+	out := make([]Attribute[T], len(as))
+	for i, a := range as {
+		out[i] = Attribute[T](a)
+	}
+	return out, true
 }
 
 // Mapping describes the stable metadata attached to one entity field.
 // It records the Go-side field name, the SQL column name, and the value type used for fail-fast validation.
 // The interface is part of the public contract, but concrete implementations are expected to come from generated code.
 // It is not an external extension point.
-type Mapping[T entity.Entity] interface {
-	// Name returns the logical field name used by generated code.
-	Name() string
-	// Column returns the SQL column name rendered into queries.
-	Column() string
-	// Type returns the Go value type expected for this column.
-	Type() reflect.Type
-	seal()
-}
+//
+// It is an alias of meta.Mapping[T]: the definition lives in the neutral meta package
+// so that non-SQL layers can consume field metadata without importing dsl.
+type Mapping[T entity.Entity] = meta.Mapping[T]
 
 // Attribute is the generated column handle for one entity field.
 // In single-table queries it can be selected, filtered, grouped, ordered, and updated directly.
 // In JOIN queries it must first be bound to a concrete `Source` by calling `Bind`.
-type Attribute[T entity.Entity] func() Mapping[T]
+//
+// It is a named type over meta.Attribute[T] (not an alias) so this package can attach
+// the SQL-semantics methods (SelectSQL, selectSourceIDs, ...) required by SelectCol.
+type Attribute[T entity.Entity] meta.Attribute[T]
+
+// Name returns the logical field name of the attribute (satisfies meta.Field).
+func (a Attribute[T]) Name() string { return a().Name() }
+
+// Column returns the SQL column name of the attribute (satisfies meta.Field).
+func (a Attribute[T]) Column() string { return a().Column() }
+
+// Type returns the Go value type of the attribute (satisfies meta.Field).
+func (a Attribute[T]) Type() reflect.Type { return a().Type() }
 
 // Source & Reference Contracts
 

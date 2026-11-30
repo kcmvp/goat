@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/kcmvp/goat/dsl"
+	"github.com/kcmvp/goat/internal/bridge"
 	"github.com/kcmvp/goat/sqlx"
 	"github.com/kcmvp/goat/testdata/models"
 	"github.com/kcmvp/goat/validator"
@@ -112,7 +113,7 @@ func TestEndToEnd_ValidateRequestToSave(t *testing.T) {
 		t.Fatalf("no registered attributes for models.Order")
 	}
 
-	po, err := web.POFromValueObject[models.Order](vo, attrs...)
+	po, err := bridge.POFromValueObject[models.Order](vo, attrs...)
 	if err != nil {
 		t.Fatalf("POFromValueObject: unexpected error: %v", err)
 	}
@@ -156,7 +157,7 @@ func TestEndToEnd_InvalidEmailReturnsValidationError(t *testing.T) {
 	vo, err := web.ValidateRequest[signup](
 		`{"email":"not-an-email"}`,
 		nil,
-		web.WithValidatorsOf[signup, string](signupSch.Email, validator.Email()),
+		web.WithValidatorsOf[string](signupSch.Email, validator.Email()),
 	)
 	if err == nil {
 		t.Fatalf("expected a validation error, got ValueObject %#v", vo)

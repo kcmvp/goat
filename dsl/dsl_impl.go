@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/kcmvp/goat/entity"
@@ -14,73 +13,6 @@ import (
 type sourceID int64
 
 var nextSourceID atomic.Int64
-
-type attrSet struct {
-	order        []string
-	byName       map[string]any
-	columnByName map[string]string
-	nameByColumn map[string]string
-}
-
-var attrRegistryMu sync.RWMutex
-var attrRegistry = map[reflect.Type]*attrSet{}
-
-func registerAttribute[T entity.Entity](name, column string, attr Attribute[T]) {
-	typ := reflect.TypeOf(*new(T))
-
-	attrRegistryMu.Lock()
-	defer attrRegistryMu.Unlock()
-
-	s := attrRegistry[typ]
-	if s == nil {
-		s = &attrSet{
-			order:        make([]string, 0, 16),
-			byName:       map[string]any{},
-			columnByName: map[string]string{},
-			nameByColumn: map[string]string{},
-		}
-		attrRegistry[typ] = s
-	}
-
-	if prevCol, ok := s.columnByName[name]; ok {
-		if prevCol != column {
-			panic(fmt.Sprintf("Fail-Fast: duplicate attribute name %q with different columns (%q vs %q)", name, prevCol, column))
-		}
-		return
-	}
-
-	if prevName, ok := s.nameByColumn[column]; ok {
-		panic(fmt.Sprintf("Fail-Fast: duplicate attribute column %q with different names (%q vs %q)", column, prevName, name))
-	}
-
-	s.order = append(s.order, name)
-	s.byName[name] = attr
-	s.columnByName[name] = column
-	s.nameByColumn[column] = name
-}
-
-func attrsOf[T entity.Entity]() ([]Attribute[T], bool) {
-	typ := reflect.TypeOf(*new(T))
-
-	attrRegistryMu.RLock()
-	s := attrRegistry[typ]
-	attrRegistryMu.RUnlock()
-
-	if s == nil {
-		return nil, false
-	}
-
-	out := make([]Attribute[T], 0, len(s.order))
-	for _, name := range s.order {
-		v := s.byName[name]
-		a, ok := v.(Attribute[T])
-		if !ok {
-			return nil, false
-		}
-		out = append(out, a)
-	}
-	return out, true
-}
 
 type querySource struct {
 	id         sourceID
@@ -272,26 +204,6 @@ func (a aggregateFunc) Column() string {
 func (a aggregateFunc) Type() reflect.Type {
 	return a.resultTyp
 }
-
-type mapping[T entity.Entity] struct {
-	name   string
-	column string
-	typ    reflect.Type
-}
-
-func (m mapping[T]) Column() string {
-	return m.column
-}
-
-func (m mapping[T]) Name() string {
-	return m.name
-}
-
-func (m mapping[T]) Type() reflect.Type {
-	return m.typ
-}
-
-func (m mapping[T]) seal() {}
 
 func (a Attribute[T]) seal() {}
 

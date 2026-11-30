@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kcmvp/goat/dsl"
+	"github.com/kcmvp/goat/internal/meta"
 	"github.com/kcmvp/goat/testdata/models"
 	"github.com/kcmvp/goat/validator"
 )
@@ -17,10 +17,10 @@ type schemaForUnsupported struct {
 
 func (schemaForUnsupported) TableName() string { return "schema_for_unsupported" }
 
-var _ = dsl.Of[schemaForUnsupported]("Ref", "ref", reflect.TypeOf((*string)(nil)))
+var _ = meta.Of[schemaForUnsupported]("Ref", "ref", reflect.TypeOf((*string)(nil)))
 
 func TestSchemaFor_FieldCountMatchesAttrs(t *testing.T) {
-	attrs, ok := dsl.AttrsOf[models.Order]()
+	attrs, ok := meta.AttrsOf[models.Order]()
 	if !ok {
 		t.Fatalf("no attributes registered for models.Order")
 	}
