@@ -32,3 +32,8 @@ go.work.sum
 *.db
 *.out
 
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+

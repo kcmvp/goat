@@ -13,7 +13,7 @@
 当前项目拆分为两个 Go module：
 
 - **xql** ([field.go](file:///Users/kcmvp/sandbox/xql/field.go), [view/vo.go](file:///Users/kcmvp/sandbox/xql/view/vo.go), [validator/validator.go](file:///Users/kcmvp/sandbox/xql/validator/validator.go), [constraint.go](file:///Users/kcmvp/sandbox/xql/constraint.go))：提供一整套「PersistentField[T] 持久化字段 + 验证器工厂全家桶 + Schema.Validate() + ValueObject 类型化取值」体系，但它描述字段元数据的方式是 `NewField[E,T](column, view, validators...)`，与 goat 已有的 Attribute 体系彼此独立。
-- **goat** ([dsl/dsl.go](file:///Users/kcmvp/sandbox/goat/dsl/dsl.go), [web/vo.go](file:///Users/kcmvp/sandbox/goat/web/vo.go), [sqlx/po.go](file:///Users/kcmvp/sandbox/goat/sqlx/po.go), [sqlx/save.go](file:///Users/kcmvp/sandbox/goat/sqlx/save.go))：已实现 `strsql gen` 从 struct 生成 `Attribute[T]`（通过 `dsl.Of[T]` 注册到全局注册表）、极简 web.VO / sqlx.PO / Save 流程，但**缺少**：
+- **goat** ([dsl/dsl.go](file:///Users/kcmvp/sandbox/goat/dsl/dsl.go), [web/value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go), [sqlx/po.go](file:///Users/kcmvp/sandbox/goat/sqlx/po.go), [sqlx/save.go](file:///Users/kcmvp/sandbox/goat/sqlx/save.go))：已实现 `strsql gen` 从 struct 生成 `Attribute[T]`（通过 `dsl.Of[T]` 注册到全局注册表）、极简 web.VO / sqlx.PO / Save 流程，但**缺少**：
   - 结构化的 validator 工厂；
   - Web 入参 Schema 蓝图 + 自动验证；
   - PO 落库前的自动验证（含 DDL 约束 + 业务约束）。
@@ -165,7 +165,7 @@ goat 内新增独立子包 `validator`：
 - FR-3.2 单层/嵌套取值 String / Int / Int64 / Float64 / Bool / Time（每类 Option 形态 + Must 形态），支持 `.` 点路径 + `items.0.id` 下标数组。
 - FR-3.3 数组取值 StringArray / IntArray / Int64Array / Float64Array / BoolArray（同样 Option + Must 双形态）。
 - FR-3.4 **对外 JSON 序列化解耦（平铺忽略 TableName，只取 Name snake）**：`json.Marshaler` 实现中，对每个 QualifiedName 取最后一段 Name() → 应用 JSONKey snake_case → **直接作为顶层 JSON 键**，不再按 TableName 层嵌套（如 `orders.CustomerId` → `"customer_id"`，平铺输出）；嵌套 Schema（对象/数组）的点路径正常递归展开为嵌套 JSON 对象；同名字段冲突由调用方规避。
-- FR-3.5 `Fields() []string` + `Get(name string) (any, bool)`。
+- FR-3.5 `fields() []string`（包内）+ `Get(name string) (any, bool)`。
 
 ### FR-4：SchemaFor[T] 一键构造（批量派生 + L3 override）
 
@@ -346,7 +346,7 @@ goat 内新增独立子包 `validator`：
 - 每类验证器都实现 `Name() string`（snake_case，如 `"email"` / `"between"` / `"positive"`），C-7-2 dedup panic 依赖此字段。
 
 ### AC-2 web.AttrField 三层验证注入生效 + 全抹除重写 + immutable (rule)
-证据: web_test.go 单测
+证据: field_test.go 单测
 - QualifiedName 形式为 `orders.CustomerId`（保留 Go 大小写非 snake），JSONKey = `customer_id`；
 - Provider 注入 MaxLength(100) 后，AttrField(X) 无 vfs 时 Validate 超长字符报 "length must be at most 100"；
 - L1↔L2 同 validator name MaxLength → panic，error 包含 "duplicate validator name max_length" + 建议「请调用 WithoutAllValidators() 全抹除后再重新逐个显式指定全部验证器」；
@@ -355,13 +355,13 @@ goat 内新增独立子包 `validator`：
 - **C-7-4 immutable 纯函数**：原 AttrField 对象 A 上链式调用 `.WithoutAllValidators()` 得到 B → A 的 validators slice 长度完全不变（未被 mutate），B 是全新独立对象，slice 深拷贝独立。
 
 ### AC-3 Schema.Validate 完整管线 + ValidateRequest 自动触发 (rule)
-证据: web_test.go 全覆盖
+证据: schema_test.go 全覆盖
 - 非法 JSON / 必选缺失 / 对象嵌套 / 对象数组 / 原始数组 / JSON+URL 重键 / AllowUnknownFields 真假 全部 1 正 1 反；
 - 错误聚合中按 field key 排序；
 - `ValidateRequest[Order](body, query)` 一行返回 (ValueObject, nil) 或 `*web.ValidationError`（可被 handler 转 400）。
 
 ### AC-4 ValueObject 双命名解耦 + JSON 平铺 + 类型化取值 (rule)
-证据: vo_test.go
+证据: value_object_test.go
 - 点路径 "a.b.c" 三层嵌套 + 数组 `items.0.id` 取值正确；
 - 类型不匹配 → MustXxx panic / Xxx 返回 None；
 - ValueObject 存储键 QualifiedName "orders.CustomerId" 的 MustString 正确；
@@ -378,7 +378,7 @@ goat 内新增独立子包 `validator`：
 - WithValidatorsOf(Email, Email()) 输入非 email → 错误含 "not valid email"。
 
 ### AC-6 PO.Validate + Save 内置自动钩子 (S2 核心 ⭐) (rule)
-证据: sqlx_test.go + 现有 Save 路径改造
+证据: po_test.go / sql_test.go + 现有 Save 路径改造
 - 未调用 Provider，但字段是 varchar(5)，在手写 MapConstraintProvider 注入 MaxLength(5) → 存入 "longstring" 后 `Save(ctx, po)` 直接返回 error，**无 SQL 发送到 DB**；
 - Save 正常场景下，PO.Validate 返回 nil → 最终发送 SQL，影响行数正确；
 - 关闭全局校验开关后，相同脏数据 Save 能发送 SQL（由 DB 抛错），说明开关生效；
@@ -405,7 +405,7 @@ goat 内新增独立子包 `validator`：
 
 | 术语 | 定义 |
 |------|------|
-| VO (View Object) | HTTP 边界 map[string]any，键 snake_case JSONKey；goat 已存在 [web.VO](file:///Users/kcmvp/sandbox/goat/web/vo.go#L12) |
+| VO (View Object) | HTTP 边界 map[string]any，键 snake_case JSONKey；goat 已存在 [web.VO](file:///Users/kcmvp/sandbox/goat/web/value_object.go#L417) |
 | PO (Persist Object) | 持久化对象，present/null/omit 语义；扩展 FR-5 后新增 validators 缓存 + Validate 方法 |
 | Attribute[T] | 字段列句柄。原始句柄 `meta.Attribute[T]`（`func() Mapping[T]`）位于中立包 `internal/meta`；`dsl.Attribute[T]` 是在其上附加 SQL 方法的具名类型 |
 | Mapping[T] | 三字段元数据接口 `Name/Column/Type`（+ `seal`）；定义实体在 `internal/meta`（`dsl.Mapping` 为其别名） |

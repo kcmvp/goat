@@ -7,6 +7,10 @@
 //
 // It lives under internal/ on purpose: the web to SQL hand-off is framework glue,
 // not part of the public API surface, so library consumers never import it.
+//
+// It is the counterpart of internal/adapter and not a duplicate: adapter wraps
+// database rows *below* sqlx, while bridge maps validated web objects to a PO
+// *above* sqlx. Keeping them apart avoids an import cycle (sqlx imports adapter).
 package bridge
 
 import (

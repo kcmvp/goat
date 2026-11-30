@@ -5,6 +5,8 @@
 > 前提：`dsl` 的生成器零改动（`_sch` 结构体、`dsl.Of` / `dsl.RegisterAttributeMeta` 文本不变）。
 
 > **变更记录（实现落地后）**：为了让胶水/适配层「对库使用者完全透明」，中立元数据包 `meta` 与桥接包 `bridge` 一并移入 `internal/`（即 `internal/meta`、`internal/bridge`）。包名不变，仅路径位于 `internal/` 下：模块内（`dsl`/`web`/`sqlx`/测试/e2e）仍可 import；外部使用者无法 import，但仍可通过 `dsl` 的别名/转发正常使用元数据（已用一个外部 module 实测验证编译通过）。下文出现的 `meta` / `bridge` 均按此路径理解。
+>
+> **变更记录（web 包文件归并后）**：`web` 包源码由 9 个文件归并为 2 个（按业务语义命名）：[schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（`Schema` 契约 + `Validate`/`ValidateRequest` 管线 + `OverrideFunc`/`SchemaFor`/`ValidationError` + 字段契约 `ViewField` 与实现 `field[T]`/`AttrField`/`Field`/复合构造器/解码/校验辅助）、[value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（`ValueObject`/`VO` + 类型化取值 + `VOFromAttrs`）。测试同步归并为 [schema_test.go](file:///Users/kcmvp/sandbox/goat/web/schema_test.go) / [field_test.go](file:///Users/kcmvp/sandbox/goat/web/field_test.go) / [value_object_test.go](file:///Users/kcmvp/sandbox/goat/web/value_object_test.go)。故本文 §1/§5 出现的旧路径按「`web/view_field.go` / `web/helpers.go` / 其后的 `web/field.go` → `web/schema.go`；`web/schema_for.go` → `web/schema.go`；`web/vo.go` / `web/bridge.go` → `web/value_object.go`；`web/schema_for_test.go` / `web/validate_request_test.go` → `web/schema_test.go`；`web/bridge_test.go` / `web/vo_test.go` → `internal/bridge/bridge_test.go`（随 Step 3 桥接抽取一并迁出 web）」理解，其行号锚点已因归并失效。同时三个符号降为包内私有：`VOFrom` → `voFrom`、`Schema.Fields()` → `fieldList()`、`ValueObject.Fields()` → `fields()`。
 
 ---
 
@@ -16,7 +18,7 @@
 
 ---
 
-## 1. 现状（实测证据）
+## 1. 现状（重构前的实测证据）
 
 ### 1.1 当前 import 图（`go list -f '...' ./web ./sqlx ./dsl ./validator ./entity`）
 
@@ -37,13 +39,13 @@ entity → (空)
 
 | 文件 | 引用 | 用途 |
 |---|---|---|
-| [view_field.go](file:///Users/kcmvp/sandbox/goat/web/view_field.go#L72) | `attr dsl.Attribute[T]` | 取 `attr()` 的 Name / Type |
-| [schema_for.go](file:///Users/kcmvp/sandbox/goat/web/schema_for.go#L40-L82) | `dsl.Attribute[T]`、`dsl.AttrsOf[T]` | Override 句柄类型 + 遍历实体字段 |
-| [schema_for.go](file:///Users/kcmvp/sandbox/goat/web/schema_for.go#L122) | `dsl.Attribute[T]` | 由属性派生 ViewField |
-| [bridge.go](file:///Users/kcmvp/sandbox/goat/web/bridge.go#L17-L59) | `dsl.Attribute[T]`、`dsl.AttrsOf[T]` | VOFromAttrs / POFromValueObject |
-| [vo.go](file:///Users/kcmvp/sandbox/goat/web/vo.go#L62-L92) | `dsl.AttrsOf[T]`、`dsl.Attribute[T]` | 遗留 `ToPO` |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `view_field.go`） | `attr dsl.Attribute[T]` | 取 `attr()` 的 Name / Type |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `schema_for.go`） | `dsl.Attribute[T]`、`dsl.AttrsOf[T]` | Override 句柄类型 + 遍历实体字段 |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `schema_for.go`） | `dsl.Attribute[T]` | 由属性派生 ViewField |
+| [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（原 `bridge.go`） | `dsl.Attribute[T]`、`dsl.AttrsOf[T]` | VOFromAttrs / POFromValueObject |
+| [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（原 `vo.go`） | `dsl.AttrsOf[T]`、`dsl.Attribute[T]` | 遗留 `ToPO` |
 
-web 引用 `sqlx` 的位置：仅 [bridge.go](file:///Users/kcmvp/sandbox/goat/web/bridge.go#L46)（`POFromValueObject` → `*sqlx.PO`）与 [vo.go](file:///Users/kcmvp/sandbox/goat/web/vo.go#L62)（`ToPO` → `*sqlx.PO`）。
+web 引用 `sqlx` 的位置：仅 [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（`POFromValueObject` → `*sqlx.PO`，原 `bridge.go`）与同文件（`ToPO` → `*sqlx.PO`，原 `vo.go`）。
 
 关键事实：`web` 需要的只是 **`Name() / Column() / Type()` 三个元数据**，却因为 `dsl.Attribute[T]`（= `func() Mapping[T]`）与「SQL 列语义」写在同一个包里，被迫 import 整个 SQL DSL。
 
@@ -51,11 +53,11 @@ web 引用 `sqlx` 的位置：仅 [bridge.go](file:///Users/kcmvp/sandbox/goat/w
 
 | 能力 | web 实现 | sqlx 实现 | 是否可收敛 |
 |---|---|---|---|
-| 实体类型名 | [helpers.go#L17](file:///Users/kcmvp/sandbox/goat/web/helpers.go#L17) `typeName[T]` | [po_validate.go#L16](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L16) `typeName[T]` | 100% 收敛 |
-| 类型擦除校验器 | [helpers.go#L29](file:///Users/kcmvp/sandbox/goat/web/helpers.go#L29) `erasedValidator{name,fn}` | [po_validate.go#L24](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L24) `erasedPOValidator{name,fn}` | 结构完全一致，100% 收敛 |
-| L1 约束 → 校验器 | [helpers.go#L92-L165](file:///Users/kcmvp/sandbox/goat/web/helpers.go#L92-L165) `maxLengthErased` / `decimalErased` / `injectL1` | [po_validate.go#L32-L93](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L32-L93) `poValidatorsFor` | 逻辑等价，100% 收敛 |
-| L2 用户校验器擦除 | [helpers.go#L61](file:///Users/kcmvp/sandbox/goat/web/helpers.go#L61) `eraseValidators[V]` | 无（PO 只需 L1） | 归 validator，web 调用 |
-| 去重（C-7-2） | [helpers.go#L36](file:///Users/kcmvp/sandbox/goat/web/helpers.go#L36) `mergeValidators` | 无 | 归 validator，web 调用 |
+| 实体类型名 | [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go) `typeName[T]` | [po_validate.go#L16](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L16) `typeName[T]` | 100% 收敛 |
+| 类型擦除校验器 | [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go) `erasedValidator{name,fn}` | [po_validate.go#L24](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L24) `erasedPOValidator{name,fn}` | 结构完全一致，100% 收敛 |
+| L1 约束 → 校验器 | [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go) `maxLengthErased` / `decimalErased` / `injectL1` | [po_validate.go#L32-L93](file:///Users/kcmvp/sandbox/goat/sqlx/po_validate.go#L32-L93) `poValidatorsFor` | 逻辑等价，100% 收敛 |
+| L2 用户校验器擦除 | [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go) `eraseValidators[V]` | 无（PO 只需 L1） | 归 validator，web 调用 |
+| 去重（C-7-2） | [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go) `mergeValidators` | 无 | 归 validator，web 调用 |
 
 两处唯一真源相同：`validator.GlobalConstraintsFor(entityTypeName, fieldName)` → `FieldConstraints{Required,MaxLength,Precision,Scale}`（[constraint_provider.go](file:///Users/kcmvp/sandbox/goat/validator/constraint_provider.go)）。分叉的只是「把 `FieldConstraints` 变成可执行校验器」这一步。
 
@@ -241,12 +243,12 @@ func UniqueAttrsOf[T entity.Entity]() []Attribute[T]  { /* 转 meta.UniqueAttrsO
 
 | 文件 | 改动 |
 |---|---|
-| [helpers.go](file:///Users/kcmvp/sandbox/goat/web/helpers.go) | 删 `typeName` / `erasedValidator` / `mergeValidators` / `eraseValidators` / `maxLengthErased` / `decimalErased` / `injectL1`（Step 2 收敛）；保留 `fieldValueType` / `typedJson` / `typedNumber` / `typedString` |
-| [view_field.go](file:///Users/kcmvp/sandbox/goat/web/view_field.go#L50-L103) | `field.validators` 改为 `[]validator.Erased`；`AttrField[T,V](attr meta.Field, vfs ...any)`；用 `attr.Name()/attr.Type()` 取代 `attr()`；L1 改 `validator.L1Validators(meta.TypeName[T](), name, want)`；合并改 `validator.MergeValidators` |
-| [schema_for.go](file:///Users/kcmvp/sandbox/goat/web/schema_for.go) | `OverrideFunc` 参数语义不变；`OptionalAttr/RequiredAttr/WithoutAllValidators(attr meta.Field)`、`WithValidatorsOf[V](attr meta.Field, ...)`（去掉 `T`，见 §3 约束 3）；匹配由 `attrAny.(dsl.Attribute[T])` 改为 `attrAny.(meta.Field)`，比较 `Name()+Column()+Type()`；`SchemaFor` 改 `meta.AttrsOf[T]()`；`schemaFieldFor[T](attr meta.Attribute[T])` |
-| [bridge.go](file:///Users/kcmvp/sandbox/goat/web/bridge.go) | `VOFromAttrs[T](attrs ...meta.Field) VO` 保留在 web；`POFromValueObject` **移出**（见 Step 3） |
-| [vo.go](file:///Users/kcmvp/sandbox/goat/web/vo.go#L62-L93) | `ToPO` **移出**（见 Step 3）；`VOFrom` / `Put` / `VO` / `Attribute`(Name-only) / `Name` 保留 |
-| `web/*_test.go` | [schema_for_test.go](file:///Users/kcmvp/sandbox/goat/web/schema_for_test.go#L20-L23) 的 `dsl.Of` / `dsl.AttrsOf` → `meta.Of` / `meta.AttrsOf`（`dsl.Of` 是 `meta.Of` 的转发，注册表同一份，等价） |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `helpers.go`） | 删 `typeName` / `erasedValidator` / `mergeValidators` / `eraseValidators` / `maxLengthErased` / `decimalErased` / `injectL1`（Step 2 收敛）；保留 `fieldValueType` / `typedJson` / `typedNumber` / `typedString` |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `view_field.go`） | `field.validators` 改为 `[]validator.Erased`；`AttrField[T,V](attr meta.Field, vfs ...any)`；用 `attr.Name()/attr.Type()` 取代 `attr()`；L1 改 `validator.L1Validators(meta.TypeName[T](), name, want)`；合并改 `validator.MergeValidators` |
+| [schema.go](file:///Users/kcmvp/sandbox/goat/web/schema.go)（原 `schema_for.go`） | `OverrideFunc` 参数语义不变；`OptionalAttr/RequiredAttr/WithoutAllValidators(attr meta.Field)`、`WithValidatorsOf[V](attr meta.Field, ...)`（去掉 `T`，见 §3 约束 3）；匹配由 `attrAny.(dsl.Attribute[T])` 改为 `attrAny.(meta.Field)`，比较 `Name()+Column()+Type()`；`SchemaFor` 改 `meta.AttrsOf[T]()`；`schemaFieldFor[T](attr meta.Attribute[T])` |
+| [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（原 `bridge.go`） | `VOFromAttrs[T](attrs ...meta.Field) VO` 保留在 web；`POFromValueObject` **移出**（见 Step 3） |
+| [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)（原 `vo.go`） | `ToPO` **移出**（见 Step 3）；`voFrom` / `Put` / `VO` / `Attribute`(Name-only) / `Name` 保留 |
+| `web/*_test.go` | [schema_test.go](file:///Users/kcmvp/sandbox/goat/web/schema_test.go) 的 `dsl.Of` / `dsl.AttrsOf` → `meta.Of` / `meta.AttrsOf`（`dsl.Of` 是 `meta.Of` 的转发，注册表同一份，等价） |
 
 **改 `sqlx`（元数据来源切换）**：
 
@@ -314,10 +316,10 @@ func ToPO[T entity.Entity](vo web.VO, ignores ...web.Attribute) (*sqlx.PO[T], er
 | 调用点 | 现值 | 改为 |
 |---|---|---|
 | [e2e/e2e_usage_test.go#L115](file:///Users/kcmvp/sandbox/goat/e2e/e2e_usage_test.go#L115) | `web.POFromValueObject` | `bridge.POFromValueObject` |
-| [web/bridge_test.go](file:///Users/kcmvp/sandbox/goat/web/bridge_test.go#L17-L57) | `POFromValueObject`（同包） | 移到 `bridge` 包，或整体迁移测试 |
-| [web/vo_test.go](file:///Users/kcmvp/sandbox/goat/web/vo_test.go)（`ToPO`） | 同包 `ToPO` | 迁移到 `bridge` |
+| 原 `web/bridge_test.go` → [internal/bridge/bridge_test.go](file:///Users/kcmvp/sandbox/goat/internal/bridge/bridge_test.go) | `POFromValueObject`（同包） | 移到 `bridge` 包，测试一并迁移 |
+| 原 `web/vo_test.go`（`ToPO`） | 同包 `ToPO` | 迁移到 [internal/bridge/bridge_test.go](file:///Users/kcmvp/sandbox/goat/internal/bridge/bridge_test.go) |
 
-**`web` 侧连带删除**：`bridge.go` 中 `POFromValueObject`（保留 `VOFromAttrs`）、`vo.go` 中 `ToPO`，并去掉 `dsl`/`sqlx` import。
+**`web` 侧连带删除**：原 `bridge.go` 中 `POFromValueObject`（`VOFromAttrs` 保留在 [value_object.go](file:///Users/kcmvp/sandbox/goat/web/value_object.go)）、原 `vo.go` 中 `ToPO`，并去掉 `dsl`/`sqlx` import。
 
 > 备选：若希望 `web` 侧完全不出现「桥」概念，也可把 `bridge` 命名为 `sqlweb` / `wire`；命名待定（见 §8）。
 
@@ -331,7 +333,7 @@ func ToPO[T entity.Entity](vo web.VO, ignores ...web.Attribute) (*sqlx.PO[T], er
 | **AC-9「dsl.Mapping 4 方法不变」** | 契约不变（`dsl.Mapping` 仍是 4 方法的 `Name/Column/Type/seal`），但**接口定义位置**从 `dsl/dsl.go` 移到 `meta`，`dsl` 仅 alias。若 AC-9 以「dsl.go 内出现该 interface 定义」为证据，需把措辞改为「`dsl.Mapping` 为 `meta.Mapping` 的别名，4 方法契约不变」。 |
 | **用户调用点变化** | Step 1/2：日常调用（`dsl.Eq(OrderSch.ID,…)`、`web.AttrField[Order,string](OrderSch.CustomerID)`、`SchemaFor`、`OptionalAttr[Order](OrderSch.Status)`）**零变化**。Step 3：`web.POFromValueObject` / `web.ToPO` 改名为 `bridge.*`（import 路径变化）。 |
 | **公开 API 增删** | Step 1 新增 `meta` 包（新公开面）；`dsl.Attribute[T]` 新增 3 个导出方法（附加，非破坏）；其余签名不变。 |
-| **`web` 变「更纯」** | 达成「framework-agnostic + SQL-agnostic」；[validate_request_test.go](file:///Users/kcmvp/sandbox/goat/web/validate_request_test.go#L57-L80) 的框架无关扫描可顺带扩展到断言 `web` 不 import `dsl`/`sqlx`。 |
+| **`web` 变「更纯」** | 达成「framework-agnostic + SQL-agnostic」；[schema_test.go](file:///Users/kcmvp/sandbox/goat/web/schema_test.go) 的框架无关扫描可顺带扩展到断言 `web` 不 import `dsl`/`sqlx`。 |
 | **spec 影响** | 需同步更新 spec.md：NFR-1 分层表（web 禁 dsl/sqlx；新增 meta 行）、FR-6.1/6.3（函数迁移到 `bridge`）、AC-7（e2e 调用改 `bridge.`）、AC-8（分层断言）、AC-9（Mapping 位置）。tasks.md Task 3/6 的 `web.POFromValueObject` 引用需改。 |
 | **风险点** | ① `meta` 与 `dsl` 双 `Attribute` 概念需在文档/注释讲清（`dsl.Attribute`=具名扩展类型，`meta.Attribute`=原始句柄）；② `PrimaryKeysOf/UniqueAttrsOf` 空结果需保持返回 `nil`（不要变成空切片）以兼容既有测试；③ `metaKey.attrType` 依赖注册/查询同一类型，务必只经 `meta` 注册与查询。 |
 
@@ -365,7 +367,7 @@ func ToPO[T entity.Entity](vo web.VO, ignores ...web.Attribute) (*sqlx.PO[T], er
 | 选项 | 优点 | 缺点 / 风险 | 影响面 |
 |---|---|---|---|
 | **`meta`**（倾向） | 语义准确（实体元数据）；与 `dsl.Mapping`、`web.field[T]`、`web.Schema` 均不撞名；短、好读 | 「meta」偏抽象，初次阅读需要一句注释解释边界 | 新增 `meta/`；`dsl`/`web`/`sqlx` 改 import |
-| **`field`** | 最贴「字段」直觉；`field.Attribute` / `field.Mapping` 读起来自然 | 与 `web/view_field.go` 内私有类型 `field[T]` **同名**，两处 `field` 混用易误读；若将来把 ViewField 也下沉更冲突 | 新增 `field/`；web 内需注意 `field` 包名 vs 私有类型名 |
+| **`field`** | 最贴「字段」直觉；`field.Attribute` / `field.Mapping` 读起来自然 | 与 `web/schema.go` 内私有类型 `field[T]` **同名**，两处 `field` 混用易误读；若将来把 ViewField 也下沉更冲突 | 新增 `field/`；web 内需注意 `field` 包名 vs 私有类型名 |
 | **`schema`** | 贴「schema 元数据」；DDL 语境下自然 | 与 `web.Schema`（请求校验蓝图）**概念高度撞车**，二者都叫 schema 但语义不同，最容易误解 | 新增 `schema/`；文档/注释需反复区分两类 schema |
 | **`model`** | 口语化「底层模型元数据」，贴近用户原话「底层模型的元数据」 | 与 `entity`（用户定义的实体模型）语义重叠，边界模糊；`model.Attribute` 略绕 | 新增 `model/` |
 
@@ -384,7 +386,7 @@ func ToPO[T entity.Entity](vo web.VO, ignores ...web.Attribute) (*sqlx.PO[T], er
 
 | 选项 | 优点 | 缺点 |
 |---|---|---|
-| **`bridge`**（倾向） | 直白表达「桥接 web 与 sqlx」；与现有 `web/bridge.go` 概念延续 | 「bridge」略通用 |
+| **`bridge`**（倾向） | 直白表达「桥接 web 与 sqlx」；与既有 web 桥接概念（原 `web/bridge.go`，现 `web/value_object.go`）延续 | 「bridge」略通用 |
 | **`sqlweb`** | 一眼看出它连接 sql 与 web | 名字偏拙；不像库该有的包名 |
 | **`wire`** | 短；有「装配/接线」含义 | 与 `google/wire` 之类既有库联想，易混淆 |
 
@@ -405,7 +407,7 @@ func ToPO[T entity.Entity](vo web.VO, ignores ...web.Attribute) (*sqlx.PO[T], er
 
 | 选项 | 优点 | 缺点 |
 |---|---|---|
-| **保留不动**（倾向） | 不扩大改动面；仅被遗留 `VOFrom` / `Put` / `ToPO` 使用，与本方案主线无关 | 项目内出现「两个 Attribute 概念」（`web.Attribute`、`meta.Attribute`），需注释区分 |
+| **保留不动**（倾向） | 不扩大改动面；仅被遗留 `voFrom` / `Put` / `ToPO` 使用，与本方案主线无关 | 项目内出现「两个 Attribute 概念」（`web.Attribute`、`meta.Attribute`），需注释区分 |
 | 合并/废弃 | 概念更统一 | 触及遗留 API，超出本次解耦范围，风险大于收益 |
 
 作者意见：**保留不动**，仅在设计文档与代码注释里标明二者边界，留待后续独立清理。

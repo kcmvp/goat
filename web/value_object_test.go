@@ -96,7 +96,7 @@ func TestValueObject_FieldsSorted(t *testing.T) {
 		t.Fatalf("unexpected error %v", res.Error())
 	}
 
-	fields := res.MustGet().Fields()
+	fields := res.MustGet().fields()
 	want := []string{"address.city", "name"}
 	if len(fields) != len(want) {
 		t.Fatalf("Fields() = %v, want %v", fields, want)
@@ -104,6 +104,30 @@ func TestValueObject_FieldsSorted(t *testing.T) {
 	for i := range want {
 		if fields[i] != want[i] {
 			t.Fatalf("Fields() = %v, want %v (sorted)", fields, want)
+		}
+	}
+}
+
+func TestVOFromAndPut(t *testing.T) {
+	vo := voFrom(models.OrderSch.ID(), models.OrderSch.CustomerID())
+	if _, ok := vo["id"]; !ok {
+		t.Fatalf("expected key id")
+	}
+	if _, ok := vo["customer_id"]; !ok {
+		t.Fatalf("expected key customer_id")
+	}
+
+	vo = Put(vo, models.OrderSch.ID(), "ORD-1")
+	if got, ok := vo["id"]; !ok || got != "ORD-1" {
+		t.Fatalf("unexpected value: %#v", vo["id"])
+	}
+}
+
+func TestVOFromAttrs(t *testing.T) {
+	vo := VOFromAttrs[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
+	for _, key := range []string{"id", "customer_id"} {
+		if _, ok := vo[key]; !ok {
+			t.Fatalf("expected key %q in VO, got %v", key, vo)
 		}
 	}
 }

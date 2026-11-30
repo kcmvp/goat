@@ -62,10 +62,10 @@
 
 | xql 源位置 | 内容 | goat 落点 + 改造点 |
 |---|---|---|
-| [view/vo.go#L293-L389](file:///Users/kcmvp/sandbox/xql/view/vo.go#L293-L389) | `typedJson[T]` 反射 switch（gjson.Result → T 的 14 种类型转换，int×5/uint×5 溢出用 strconv 精确还原比较，不依赖 gjson 静默 Number 截断） | goat web/helpers.go typedJson[T]：switch 14 个类型 case 完全同构，只是接收方从 JSONField[T] → field[T] 或 AttrField 的类型参数，溢出检测算法原封不动 |
-| [view/vo.go#L175-L195](file:///Users/kcmvp/sandbox/xql/view/vo.go#L175-L195) | `validateRaw` + `typedString[T]` 代理 ParseStringTo（URL 参数转 T） | 同上 web/helpers.go，直接套 |
+| [view/vo.go#L293-L389](file:///Users/kcmvp/sandbox/xql/view/vo.go#L293-L389) | `typedJson[T]` 反射 switch（gjson.Result → T 的 14 种类型转换，int×5/uint×5 溢出用 strconv 精确还原比较，不依赖 gjson 静默 Number 截断） | goat web/schema.go typedJson[T]：switch 14 个类型 case 完全同构，只是接收方从 JSONField[T] → field[T] 或 AttrField 的类型参数，溢出检测算法原封不动 |
+| [view/vo.go#L175-L195](file:///Users/kcmvp/sandbox/xql/view/vo.go#L175-L195) | `validateRaw` + `typedString[T]` 代理 ParseStringTo（URL 参数转 T） | 同上 web/schema.go，直接套 |
 | [view/vo.go#L715-L811](file:///Users/kcmvp/sandbox/xql/view/vo.go#L715-L811) | Schema.Validate 完整七步管线（gjson.Valid 预检查 → URL 参数与 JSON 重键合并 → unknown 字段拦截 → 对象嵌套递归 → 对象数组递归 → 原始数组递归 → 错误聚合 errors.As 嵌套合并 + sort keys） | goat web/schema.go Validate 方法：7 步流程 100% 同构，只是字段遍历来源从 `f.Constraints()` / `f.Validators()` → `AttrField.validators` 切片，错误存 Data 的键从 3 段 QualifiedName → 2 段（TableName + Go 逻辑名） |
-| [view/vo.go#L466-L516](file:///Users/kcmvp/sandbox/xql/view/vo.go#L466-L516) | PersistentField[T] + view 层 validator 合并去重 dedup（name 冲突 panic 提示文案），C-7-2 完全一致的思路 | goat web/helpers.go `dedupValidators(name string, vfs []Validator[T]) []Validator[T]`：for 循环 + map[name]struct{} 去重，panic 错误文案直接改包名前缀即可 |
+| [view/vo.go#L466-L516](file:///Users/kcmvp/sandbox/xql/view/vo.go#L466-L516) | PersistentField[T] + view 层 validator 合并去重 dedup（name 冲突 panic 提示文案），C-7-2 完全一致的思路 | goat validator `MergeValidators(field string, groups ...[]Erased) []Erased`（web/schema.go 调用）：for 循环 + map[name]struct{} 去重，panic 错误文案直接改包名前缀即可 |
 | [view/vo.go#L842-L876](file:///Users/kcmvp/sandbox/xql/view/vo.go#L842-L876) | WithXQLFields 14 个类型断言（int8/int16/int32/int64/int/uint8/.../float32/float64/string/bool/time.Time 共 14 个分支） | goat SchemaFor[T] 内部 14 种类型 switch：case 列表顺序和数量完全同构，只是分支体从 `PersistentField → JSONField` 改成 `dsl.Attribute[T] → AttrField` 构造 |
 
 **❌ 第三级：完全不能复用（必须重写，因为架构绑定 xql 生成器字段体系）**
@@ -111,8 +111,8 @@
 ## Task 3(A)：web.ViewField sealed 体系 + AttrField 三层注入（FR-1 全部）
 
 ### 3A.1 内容清单
-- 在 `goat/web/` 下新增：
-  - view_field.go：
+- 在 `goat/web/schema.go` 中落地字段层（原计划的 view_field.go / constructors.go / helpers.go 先合并为 `field.go`，后又整体并入 `schema.go`，不再单独存在 `field.go`）：
+  - ViewField sealed 体系 + 私有 `field[T]`：
     - sealed interface `ViewField`（含 seal 方法 + Name/QualifiedName/JSONKey/Required/Validators 等只读方法）
     - 私有泛型 `field[T validator.FieldType]` 实现（含 scope/attr mapping/vfs 合并/typedJson/typedString 等方法）
     - **构造器 `AttrField[T entity.Entity, V validator.FieldType](attr meta.Field, vfs ...any) *field[V]`（核心；`meta.Field` 为非泛型元数据接口）**：
@@ -126,10 +126,10 @@
         - `.WithValidatorsOf(vfs ...Validator[T]) *field[T]`：**全新对象返回，不 mutate 原对象** — clone validators slice 后 append 传入的验证器，append 阶段仍做 dedup panic（与 L2 同策略）；
         - `.AsArray()` / `.AsObject(nested *Schema)`（后两个本 Task 先 stub，具体分支逻辑在 Task 4 补）；
       - **immutable 纯函数统一约束（C-7-4）**：**所有上面链式方法都必须返回全新 field 对象，内部 validators slice 每次都先做 clone 深拷贝再改，绝对不 mutate 原 slice**，保证 A 链式调用产生 B 后，A 的 validators 数量、顺序、内容完全不变。
-  - constructors.go：
+  - 构造器：
     - `Field[V validator.FieldType](name string, vfs ...validator.ValidateFunc[V]) *field[V]`（纯视图，无 scope，不经过 ConstraintProvider）
     - 复合字段构造器：`ArrayField[V]` / `ObjectField` / `ArrayOfObjectField`（stub，实现在 Task 4）
-  - helpers.go：typedJson / typedString / validator 去重辅助 / `typeName[T]() string`
+  - 辅助：typedJson / typedString / validator 去重辅助 / `typeName[T]() string`
 - Fail-fast：字段名含 `.` 或 `#` → panic；AttrField 中 Type() ≠ reflect.TypeOf(*new(V)) → panic。
 
 ### 3A.2 TR
@@ -146,7 +146,7 @@
 ## Task 3(B)：validation error 聚合 + internal.Data 点路径数据容器（FR-2.5 + FR-3 内部数据结构）
 
 ### 3B.1 内容清单
-- 新建 `goat/web/validation_error.go`：`type ValidationError struct { Fields map[string]error }`；实现 error，`Error()` 输出按 key sort；提供 `add(field, err)` 方法；
+- `ValidationError` 并入 `goat/web/schema.go`（原计划 `validation_error.go`）：`type ValidationError struct { Fields map[string]error }`；实现 error，`Error()` 输出按 key sort；提供 `add(field, err)` 方法；
 - 新建 `goat/web/internal/data.go`：Data 结构支持：
   - `Put(path string, value any)`（path 带 `.` 时自动创建嵌套 map；数组下标 `items.0.id` 自动创建 `[]any`）
   - `Get(path string) (any, bool)`（点路径 + 数组下标查找）
@@ -215,7 +215,7 @@
   - 单层 + 点路径 + 数组下标的取值方法（每类都 Option 形态 + Must 形态）：
     - String / Int / Int64 / Float64 / Bool / Time
     - StringArray / IntArray / Int64Array / Float64Array / BoolArray
-  - `Fields() []string` + `Get(name string) (any, bool)` 直接代理给 Data；
+  - `fields() []string`（包内）+ `Get(name string) (any, bool)` 直接代理给 Data；
   - **json.Marshaler 关键解耦（FR-3.4）**：
     - 输入：Data 的 QualifiedName 键集合（如 orders.CustomerId / orders.TotalAmount / user.name.first）
     - 输出：严格按 JSONKey snake_case + 嵌套对象展开
@@ -226,7 +226,7 @@
 - **rule**：点路径 3 层嵌套 + 数组 items.0.id 取值正确；
 - **rule**：类型 mismatch → MustXxx panic / Xxx Option 返回 None；
 - **rule**：存储键为 `orders.CustomerId` → `json.Marshal(vo)` 输出中 **不出现** orders.CustomerId 字符串，出现 `customer_id` 或其所在嵌套对象；用 `strings.Contains(marshaledBytes, "orders.")` 检查必须为 false；
-- **rule**：Fields 返回 QualifiedName 列表（内部存储态），排序正确。
+- **rule**：`fields()` 返回 QualifiedName 列表（内部存储态），排序正确。
 
 ### 5.3 依赖：Task 3(B)（Data 容器）、Task 4(A)（Validate 输出对接）
 ### 5.4 可并行：与 Task 6(A)（SchemaFor）同时开工
@@ -237,7 +237,7 @@
 ## Task 6(A)：OverrideFunc 抽象 + SchemaFor[T] 一键派生（FR-4 全部）
 
 ### 6A.1 内容清单
-- 新建 `goat/web/schema_for.go`：
+- 在 `goat/web/schema.go` 追加（原计划 `schema_for.go`）：
   - `type OverrideFunc func(attr any, f ViewField) (applied bool)`（**泛型擦除形态 = C-7-4 决策方式**：第一个参数 `attr any` 接收用户传的 `dsl.Attribute[T]` 句柄，内部断言为 `meta.Field` 并按 `Name()+Column()+Type()` 精确匹配（等价于原 `reflect.DeepEqual(attr())` 但无需具体类型参数 `T`），不用字符串 QualifiedName 匹配；避免用户拼错字符串导致静默不生效）
   - **typed helpers（显式写全 C-7-3/C-7-4 要求的全部 4 个，不引入 WithoutValidatorByName / predicate 版本）**：
     - `OptionalAttr(attr meta.Field) OverrideFunc`：命中 → 调用 ViewField 的 `.Optional()` 返回新对象（immutable）
