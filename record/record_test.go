@@ -49,9 +49,39 @@ func directMappingFunc() any {
 	return testDirectMapping{name: "FuncAttr", column: "func_attr", typ: reflect.TypeOf(int(0))}
 }
 
-// ptrWithoutColMeta is a struct without a colMeta method, used to reach the
-// pointer nil-check and pointerMap false paths.
-type ptrWithoutColMeta struct{ name string }
+// ptrWithoutColMeta is a struct without a colMeta method, used to verify that
+// an unrecognized pointer is treated as a no-op by setByAttr.
+type ptrWithoutColMeta struct{}
+
+// nameColTypeWrong exposes Name/Column/Type but Type() returns int instead of
+// reflect.Type, so it does NOT implement directMapping. It drives the
+// reflection Column/Type extraction branches where Type is present but does
+// not assert to reflect.Type.
+type nameColTypeWrong struct{}
+
+func (nameColTypeWrong) Name() string   { return "WrongType" }
+func (nameColTypeWrong) Column() string { return "wrong_col" }
+func (nameColTypeWrong) Type() int      { return 0 }
+
+// colMetaAnyWrongType returns nameColTypeWrong through a colMeta() any method,
+// exercising the colMetaAnyFn reflection sub-branches for Column/Type.
+type colMetaAnyWrongType struct{}
+
+func (colMetaAnyWrongType) colMeta() any { return nameColTypeWrong{} }
+
+// nameTypeOnly exposes Name() and Type() (returning reflect.Type) but no
+// Column(), so it does NOT implement directMapping. It drives the colMetaAnyFn
+// reflection branch where Type() returns a real reflect.Type that gets
+// captured into the field spec.
+type nameTypeOnly struct{}
+
+func (nameTypeOnly) Name() string       { return "NameType" }
+func (nameTypeOnly) Type() reflect.Type { return reflect.TypeOf(int(0)) }
+
+// colMetaAnyNameType returns nameTypeOnly through a colMeta() any method.
+type colMetaAnyNameType struct{}
+
+func (colMetaAnyNameType) colMeta() any { return nameTypeOnly{} }
 
 // customFieldSpec is an external FieldSpec implementation (not fieldSpec),
 // exercising the FieldSpec interface branch of RecordFromAttrs.
@@ -71,7 +101,7 @@ func (c customFieldSpec) Optional() bool      { return c.optional }
 
 // RecordSuite consolidates every record test in a single package-internal
 // suite: black-box construction/accessor behavior plus the unexported internals
-// (attrToSpec, pointerMap, setByAttr, resolve, SortKeys dedup, _sealed,
+// (attrToSpec, setByAttr, resolve, SortKeys dedup, _sealed,
 // RecordFromAttrs).
 type RecordSuite struct {
 	suite.Suite
@@ -558,24 +588,6 @@ func (s *RecordSuite) TestAttrToSpec() {
 	}
 }
 
-func (s *RecordSuite) TestPointerMap() {
-	tests := []struct {
-		name string
-		attr any
-	}{
-		{name: "non-pointer struct", attr: colMetaAnyType{}},
-		{name: "nil", attr: nil},
-		{name: "pointer to non-struct", attr: (*int)(nil)},
-		{name: "pointer without colMeta", attr: &ptrWithoutColMeta{name: "x"}},
-	}
-	for _, tt := range tests {
-		s.Run(tt.name, func() {
-			_, ok := pointerMap(tt.attr)
-			s.False(ok)
-		})
-	}
-}
-
 func (s *RecordSuite) TestSetByAttr() {
 	tests := []struct {
 		name string
@@ -683,6 +695,116 @@ func (s *RecordSuite) TestRecordFromAttrs() {
 		s.Len(keys, 1)
 		s.Equal("dup", keys[0])
 	})
+}
+
+// TestAttrToSpecAnyWrongType covers the colMetaAnyFn reflection sub-branches
+// for Column() and Type() when Type() returns a non-reflect.Type value.
+func (s *RecordSuite) TestAttrToSpecAnyWrongType() {
+	spec, ok := attrToSpec(colMetaAnyWrongType{})
+	s.Require().True(ok)
+	s.Equal("wrong_type", spec.key)
+	s.Equal("WrongType", spec.logicalName)
+	s.Equal("wrong_col", spec.column)
+	s.Nil(spec.typ, "Type() returning int must not populate the field type")
+}
+
+// TestAttrToSpecAnyNameType covers the colMetaAnyFn reflection branch where
+// the colMeta result exposes Name() and Type() (returning reflect.Type) but
+// no Column(), so it does not implement directMapping yet its Type is still
+// captured into the field spec.
+func (s *RecordSuite) TestAttrToSpecAnyNameType() {
+	spec, ok := attrToSpec(colMetaAnyNameType{})
+	s.Require().True(ok)
+	s.Equal("name_type", spec.key)
+	s.Equal("NameType", spec.logicalName)
+	s.Empty(spec.column)
+	s.Equal(reflect.TypeOf(int(0)), spec.typ)
+	s.Equal(KindInt, spec.kind)
+}
+
+// TestReflectKindToFieldKindUnsupported covers the fallthrough return for
+// kinds not listed in the switch (e.g. Chan, Func).
+func (s *RecordSuite) TestReflectKindToFieldKindUnsupported() {
+	tests := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{name: "chan", typ: reflect.TypeOf(make(chan int))},
+		{name: "func", typ: reflect.TypeOf(func() {})},
+		{name: "uintptr", typ: reflect.TypeOf(uintptr(0))},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			r := New()
+			r.Append("k", "k", "k", tt.typ, nil)
+			fs, ok := r.FieldSpec("k")
+			s.Require().True(ok)
+			s.Equal(KindUnknown, fs.Kind())
+		})
+	}
+}
+
+// TestGetAsInterfaceType covers the getAs branch where T is an interface type
+// whose zero value is nil, so reflect.TypeOf(zero) returns nil. Storing a
+// non-Record value and reading it through Object (getAs[Record]) must return
+// None rather than panicking.
+func (s *RecordSuite) TestGetAsInterfaceType() {
+	r := FromValues(map[string]any{"not_a_record": 42})
+	_, ok := r.Object("not_a_record").Get()
+	s.Assert().False(ok, "non-Record value read as Object must return None")
+}
+
+// TestArrayOfRecordsMissingAndNil covers ArrayOfRecords returning None when
+// the key is absent or the stored value is nil.
+func (s *RecordSuite) TestArrayOfRecordsMissingAndNil() {
+	r := FromValues(map[string]any{"nil_items": nil})
+
+	_, ok := r.ArrayOfRecords("missing").Get()
+	s.Assert().False(ok, "missing key must return None")
+
+	_, ok = r.ArrayOfRecords("nil_items").Get()
+	s.Assert().False(ok, "nil value must return None")
+}
+
+// TestRecordFromAttrsFieldSpecDirect covers RecordFromAttrs accepting a
+// concrete fieldSpec value directly (the isFS true branch).
+func (s *RecordSuite) TestRecordFromAttrsFieldSpecDirect() {
+	fs := fieldSpec{
+		key:         "direct_fs",
+		logicalName: "DirectFS",
+		column:      "direct_fs",
+		kind:        KindString,
+		typ:         reflect.TypeOf(""),
+	}
+	r := RecordFromAttrs(fs)
+	got, ok := r.FieldSpec("direct_fs")
+	s.Require().True(ok)
+	s.Equal("DirectFS", got.LogicalName())
+	s.Equal("direct_fs", got.Column())
+}
+
+// TestRecordFromAttrsPanicsOnUnsupported asserts that an attribute type which
+// attrToSpec cannot resolve triggers a fail-fast panic.
+func (s *RecordSuite) TestRecordFromAttrsPanicsOnUnsupported() {
+	s.Panics(func() {
+		RecordFromAttrs(42)
+	})
+}
+
+// TestSetRawExistingFieldNotInKeys covers the setRaw edge case where a field
+// spec already exists in r.fields but its key is absent from r.keys: the key
+// must still be appended to r.keys.
+func (s *RecordSuite) TestSetRawExistingFieldNotInKeys() {
+	r := &ValueRecord{
+		fields: map[string]FieldSpec{"orphan": fieldSpec{key: "orphan"}},
+		values: map[string]any{},
+		keys:   []string{},
+	}
+	r.setRaw("orphan", "v")
+	s.Contains(r.keys, "orphan")
+	v, ok := r.Any("orphan")
+	s.Require().True(ok)
+	s.Equal("v", v)
 }
 
 // attributeToSelectCol keeps the models.Attribute ↔ dsl.SelectCol contract asserted.
