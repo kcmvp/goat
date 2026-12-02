@@ -491,6 +491,31 @@ func (s *SQLSuite) TestMustSessionFromContextPanics() {
 	})
 }
 
+func (s *SQLSuite) TestSessionAndDBConstructorsRejectNilInputs() {
+	tests := []struct {
+		name   string
+		action func()
+	}{
+		{
+			name: "WithSession rejects nil session",
+			action: func() {
+				WithSession(context.Background(), nil)
+			},
+		},
+		{
+			name: "wrapDB rejects nil database",
+			action: func() {
+				wrapDB(nil, "mysql", persistent.MySQLDialect)
+			},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Assert().Panics(tt.action)
+		})
+	}
+}
+
 // TestQueryRowsContextErrorFromRunner covers the rawQueryContext error propagation.
 func (s *SQLSuite) TestQueryRowsContextErrorFromRunner() {
 	sqlxStub.queryErr = fmt.Errorf("stub query error")
