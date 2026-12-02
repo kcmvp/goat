@@ -115,6 +115,29 @@ func (s *POSuite) TestPOFromRowStrictMissingIsError() {
 	}
 }
 
+func (s *POSuite) TestPOFromRowAcceptsLogicalNameAndColumn() {
+	tests := []struct {
+		name string
+		row  *record.ValueRecord
+	}{
+		{
+			name: "logical name",
+			row:  record.FromValues(map[string]any{"ID": "ORD-1"}),
+		},
+		{
+			name: "database column",
+			row:  record.FromValues(map[string]any{"id": "ORD-2"}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRow[models.Order](tt.row, models.OrderSch.ID)
+			s.Require().NoError(err)
+			s.Assert().NotNil(po)
+		})
+	}
+}
+
 func (s *POSuite) TestPOFromRecordResolvesLeafValuesAndBuildInsert() {
 	tests := []struct {
 		name      string
@@ -139,6 +162,27 @@ func (s *POSuite) TestPOFromRecordResolvesLeafValuesAndBuildInsert() {
 			s.Require().NoError(err)
 			s.Assert().Equal(tt.wantQuery, query)
 			s.Assert().Equal(tt.wantArgs, args)
+		})
+	}
+}
+
+func (s *POSuite) TestPOFromRecordUsesRegisteredAttributes() {
+	tests := []struct {
+		name string
+		rec  *record.ValueRecord
+	}{
+		{
+			name: "uses registered attributes when none are supplied",
+			rec:  record.FromValues(map[string]any{"id": "ORD-1"}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRecord[models.Order](tt.rec)
+			s.Require().NoError(err)
+			got, ok := po.Get(models.OrderSch.ID)
+			s.Require().True(ok)
+			s.Assert().Equal("ORD-1", got)
 		})
 	}
 }
@@ -218,6 +262,29 @@ func (s *POSuite) TestAssignmentsFromRecordBuildsUpdate() {
 				Build()
 			s.Assert().Equal(tt.wantQuery, query)
 			s.Assert().Equal(tt.wantArgs, args)
+		})
+	}
+}
+
+func (s *POSuite) TestAssignmentsFromRecordUsesRegisteredAttributes() {
+	tests := []struct {
+		name string
+		rec  *record.ValueRecord
+	}{
+		{
+			name: "uses registered attributes when none are supplied",
+			rec:  record.FromValues(map[string]any{"status": 2}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			assignments, err := AssignmentsFromRecord[models.Order](tt.rec)
+			s.Require().NoError(err)
+			s.Require().Len(assignments, 1)
+			query, args := dsl.Update[models.Order]().Set(assignments...).
+				Where(dsl.Eq(models.OrderSch.ID, "ORD-1")).Build()
+			s.Assert().Equal("UPDATE orders SET status = ? WHERE id = ?", query)
+			s.Assert().Equal([]any{2, "ORD-1"}, args)
 		})
 	}
 }
@@ -399,6 +466,77 @@ func withValidateConstraints(t *testing.T, provider validator.MapConstraintProvi
 	t.Helper()
 	validator.SetGlobalConstraintProvider(provider)
 	t.Cleanup(func() { validator.SetGlobalConstraintProvider(nil) })
+}
+
+func (s *POSuite) TestInheritValidatorsCompilesDecimalTypes() {
+	tests := []struct {
+		name string
+		typ  reflect.Type
+		good any
+		bad  any
+	}{
+		{
+			name: "decimal string",
+			typ:  reflect.TypeOf(""),
+			good: "12.34",
+			bad:  "12.345",
+		},
+		{
+			name: "float32",
+			typ:  reflect.TypeOf(float32(0)),
+			good: float32(12.34),
+			bad:  float32(12.345),
+		},
+		{
+			name: "float64",
+			typ:  reflect.TypeOf(float64(0)),
+			good: float64(12.34),
+			bad:  float64(12.345),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), validator.MapConstraintProvider{
+				"poValidateModel|Amount": {Precision: 5, Scale: 2},
+			})
+			validators := inheritValidators("poValidateModel", "Amount", tt.typ)
+			s.Require().Len(validators, 1)
+			s.Assert().NoError(validators[0].fn(tt.good))
+			s.Assert().ErrorIs(validators[0].fn(tt.bad), validator.ErrDecimalPrecision)
+			s.Assert().ErrorIs(validators[0].fn(123), validator.ErrTypeMismatch)
+		})
+	}
+}
+
+func (s *POSuite) TestInheritValidatorsRejectsIncompatibleConstraints() {
+	tests := []struct {
+		name     string
+		provider validator.MapConstraintProvider
+		typ      reflect.Type
+	}{
+		{
+			name:     "max length on non-string",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {MaxLength: 5}},
+			typ:      reflect.TypeOf(1),
+		},
+		{
+			name:     "max length on nil type",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {MaxLength: 5}},
+		},
+		{
+			name:     "decimal on unsupported type",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {Precision: 5, Scale: 2}},
+			typ:      reflect.TypeOf(1),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
+			s.Panics(func() {
+				inheritValidators("poValidateModel", "Amount", tt.typ)
+			})
+		})
+	}
 }
 
 func (s *POSuite) TestPOValidateProviderInjectedMaxLength() {
@@ -590,6 +728,28 @@ func (s *POSuite) TestNull() {
 	val, ok := po.Get(models.OrderSch.CustomerID)
 	s.Require().True(ok)
 	s.Assert().Nil(val)
+}
+
+func (s *POSuite) TestNilPOReceivers() {
+	tests := []struct {
+		name string
+	}{
+		{name: "nil receiver methods report errors or absence"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			var po *PO[models.Order]
+			s.Assert().Error(po.Set(models.OrderSch.ID, "ORD-1"))
+			value, ok := po.Get(models.OrderSch.ID)
+			s.Assert().False(ok)
+			s.Assert().Nil(value)
+			s.Assert().Error(po.SetByName("ID", "ORD-1"))
+			s.Assert().Error(po.Omit(models.OrderSch.ID))
+			s.Assert().Error(po.Validate())
+			_, err := po.fieldsForInsert()
+			s.Assert().Error(err)
+		})
+	}
 }
 
 func (s *POSuite) TestSaveContextExecutesInsert() {
