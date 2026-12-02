@@ -6,9 +6,18 @@ import (
 	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/persistent"
 	"github.com/kcmvp/goat/testdata/models"
+	"github.com/stretchr/testify/suite"
 )
 
-func TestRewritePostgresPlaceholders(t *testing.T) {
+type SQLSuite struct {
+	suite.Suite
+}
+
+func TestSQLSuite(t *testing.T) {
+	suite.Run(t, new(SQLSuite))
+}
+
+func (s *SQLSuite) TestRewritePostgresPlaceholders() {
 	tests := []struct {
 		name string
 		in   string
@@ -67,32 +76,56 @@ func TestRewritePostgresPlaceholders(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		s.Run(tt.name, func() {
 			got := rewritePostgresPlaceholders(tt.in)
-			if got != tt.want {
-				t.Fatalf("expected %q, got %q", tt.want, got)
-			}
+			s.Require().Equal(tt.want, got)
 		})
 	}
 }
 
-func TestBuildRewritesPostgres(t *testing.T) {
-	s := &Session{dialect: persistent.PostgresDialect}
-	b := dsl.Select[models.Order]().Where(dsl.Eq(models.OrderSch.ID, "ORD-1"))
-	query, args := build(s, b)
-	if query != "SELECT * FROM orders WHERE id = $1" {
-		t.Fatalf("unexpected query: %s", query)
+func (s *SQLSuite) TestBuildRewritesPostgres() {
+	tests := []struct {
+		name      string
+		dialect   persistent.Dialect
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "rewrites postgres",
+			dialect:   persistent.PostgresDialect,
+			wantQuery: "SELECT * FROM orders WHERE id = $1",
+			wantArgs:  []any{"ORD-1"},
+		},
 	}
-	if len(args) != 1 || args[0] != "ORD-1" {
-		t.Fatalf("unexpected args: %#v", args)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sess := &Session{dialect: tt.dialect}
+			b := dsl.Select[models.Order]().Where(dsl.Eq(models.OrderSch.ID, "ORD-1"))
+			query, args := build(sess, b)
+			s.Require().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
 	}
 }
 
-func TestBuildKeepsMySQL(t *testing.T) {
-	s := &Session{dialect: persistent.MySQLDialect}
-	b := dsl.Select[models.Order]().Where(dsl.Eq(models.OrderSch.ID, "ORD-1"))
-	query, _ := build(s, b)
-	if query != "SELECT * FROM orders WHERE id = ?" {
-		t.Fatalf("unexpected query: %s", query)
+func (s *SQLSuite) TestBuildKeepsMySQL() {
+	tests := []struct {
+		name      string
+		dialect   persistent.Dialect
+		wantQuery string
+	}{
+		{
+			name:      "keeps mysql",
+			dialect:   persistent.MySQLDialect,
+			wantQuery: "SELECT * FROM orders WHERE id = ?",
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sess := &Session{dialect: tt.dialect}
+			b := dsl.Select[models.Order]().Where(dsl.Eq(models.OrderSch.ID, "ORD-1"))
+			query, _ := build(sess, b)
+			s.Require().Equal(tt.wantQuery, query)
+		})
 	}
 }

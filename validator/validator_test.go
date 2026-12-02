@@ -1,11 +1,11 @@
 package validator_test
 
 import (
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/kcmvp/goat/validator"
+	"github.com/stretchr/testify/suite"
 )
 
 func requireNoError(t *testing.T, err error) {
@@ -30,317 +30,389 @@ func requireName(t *testing.T, v interface{ Name() string }, want string) {
 	}
 }
 
-func TestStringValidators(t *testing.T) {
-	minLen := validator.MinLength(3)
-	requireName(t, minLen, "min_length")
-	requireNoError(t, minLen.Validate("abc"))
-	requireError(t, minLen.Validate("ab"))
-
-	maxLen := validator.MaxLength(5)
-	requireName(t, maxLen, "max_length")
-	requireNoError(t, maxLen.Validate("abc"))
-	requireError(t, maxLen.Validate("abcdef"))
-
-	email := validator.Email()
-	requireName(t, email, "email")
-	requireNoError(t, email.Validate("user@example.com"))
-	requireError(t, email.Validate("not-an-email"))
-
-	urlv := validator.URL()
-	requireName(t, urlv, "url")
-	requireNoError(t, urlv.Validate("https://example.com/path?q=1"))
-	requireError(t, urlv.Validate("not a url"))
-	requireError(t, urlv.Validate("example.com"))
-
-	uuidv := validator.UUID()
-	requireName(t, uuidv, "uuid")
-	requireNoError(t, uuidv.Validate("550e8400-e29b-41d4-a716-446655440000"))
-	requireNoError(t, uuidv.Validate("550e8400e29b41d4a716446655440000"))
-	requireError(t, uuidv.Validate("not-a-uuid"))
-	requireError(t, uuidv.Validate("550e8400-e29b-41d4-a716-44665544000Z"))
+type ValidatorSuite struct {
+	suite.Suite
 }
 
-func TestCompareValidators_OneOf(t *testing.T) {
-	oneStr := validator.OneOf("CREATED", "PAID")
-	requireName(t, oneStr, "one_of")
-	requireNoError(t, oneStr.Validate("CREATED"))
-	requireError(t, oneStr.Validate("REFUNDED"))
-
-	oneInt := validator.OneOf(1, 2, 3)
-	requireNoError(t, oneInt.Validate(1))
-	requireError(t, oneInt.Validate(4))
-
-	oneTm := validator.OneOf(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
-	requireNoError(t, oneTm.Validate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)))
-	requireError(t, oneTm.Validate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
+func TestValidatorSuite(t *testing.T) {
+	suite.Run(t, new(ValidatorSuite))
 }
 
-func TestCompareValidators_Inequalities(t *testing.T) {
-	gt := validator.Gt[int](10)
-	requireName(t, gt, "gt")
-	requireNoError(t, gt.Validate(11))
-	requireError(t, gt.Validate(10))
-
-	gte := validator.Gte[int64](10)
-	requireName(t, gte, "gte")
-	requireNoError(t, gte.Validate(10))
-	requireNoError(t, gte.Validate(11))
-	requireError(t, gte.Validate(9))
-
-	lt := validator.Lt[float64](3.14)
-	requireName(t, lt, "lt")
-	requireNoError(t, lt.Validate(3.0))
-	requireError(t, lt.Validate(3.14))
-
-	lte := validator.Lte[time.Time](time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
-	requireName(t, lte, "lte")
-	requireNoError(t, lte.Validate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)))
-	requireNoError(t, lte.Validate(time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC)))
-	requireError(t, lte.Validate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
-
-	btw := validator.Between[int](1, 10)
-	requireName(t, btw, "between")
-	requireNoError(t, btw.Validate(1))
-	requireNoError(t, btw.Validate(5))
-	requireNoError(t, btw.Validate(10))
-	requireError(t, btw.Validate(0))
-	requireError(t, btw.Validate(11))
-
-	pos := validator.Positive[int]()
-	requireName(t, pos, "positive")
-	requireNoError(t, pos.Validate(1))
-	requireError(t, pos.Validate(0))
-	requireError(t, pos.Validate(-1))
-
-	neg := validator.Negative[float64]()
-	requireName(t, neg, "negative")
-	requireNoError(t, neg.Validate(-0.1))
-	requireError(t, neg.Validate(0))
-	requireError(t, neg.Validate(1.5))
-}
-
-func TestCompareValidators_DecimalString(t *testing.T) {
-	d := validator.DecimalString(6, 2)
-	requireName(t, d, "decimal_string")
-	requireNoError(t, d.Validate("1234.56"))
-	requireNoError(t, d.Validate(".56"))
-	requireNoError(t, d.Validate("-1234.56"))
-	requireNoError(t, d.Validate("0"))
-	requireNoError(t, d.Validate("12345.6"))
-	requireError(t, d.Validate("123456.7"))
-	requireError(t, d.Validate("12.345"))
-	requireError(t, d.Validate("1.2e3"))
-	requireError(t, d.Validate("12.ab"))
-}
-
-func TestCompareValidators_DecimalFloat(t *testing.T) {
-	d := validator.Decimal[float64](6, 2)
-	requireName(t, d, "decimal")
-	requireNoError(t, d.Validate(1234.56))
-	requireError(t, d.Validate(12345.6))
-	requireError(t, d.Validate(12.345))
-
-	d32 := validator.Decimal[float32](5, 2)
-	requireNoError(t, d32.Validate(123.45))
-	requireError(t, d32.Validate(12345.0))
-}
-
-func TestBoolValidators(t *testing.T) {
-	bt := validator.BeTrue()
-	requireName(t, bt, "be_true")
-	requireNoError(t, bt.Validate(true))
-	requireError(t, bt.Validate(false))
-
-	bf := validator.BeFalse()
-	requireName(t, bf, "be_false")
-	requireNoError(t, bf.Validate(false))
-	requireError(t, bf.Validate(true))
-}
-
-func TestParseStringTo(t *testing.T) {
-	s, err := validator.ParseStringTo[string]("hello")
-	requireNoError(t, err)
-	if s != "hello" {
-		t.Fatalf("got %q", s)
+func (s *ValidatorSuite) TestStringValidators() {
+	tests := []struct {
+		name    string
+		v       validator.Validator[string]
+		valid   []string
+		invalid []string
+	}{
+		{name: "min_length", v: validator.MinLength(3), valid: []string{"abc"}, invalid: []string{"ab"}},
+		{name: "max_length", v: validator.MaxLength(5), valid: []string{"abc"}, invalid: []string{"abcdef"}},
+		{name: "email", v: validator.Email(), valid: []string{"user@example.com"}, invalid: []string{"not-an-email"}},
+		{name: "url", v: validator.URL(), valid: []string{"https://example.com/path?q=1"}, invalid: []string{"not a url", "example.com"}},
+		{name: "uuid", v: validator.UUID(), valid: []string{"550e8400-e29b-41d4-a716-446655440000", "550e8400e29b41d4a716446655440000"}, invalid: []string{"not-a-uuid", "550e8400-e29b-41d4-a716-44665544000Z"}},
 	}
-
-	b, err := validator.ParseStringTo[bool]("true")
-	requireNoError(t, err)
-	if !b {
-		t.Fatalf("expected true")
-	}
-	_, err = validator.ParseStringTo[bool]("notbool")
-	requireError(t, err)
-
-	i8, err := validator.ParseStringTo[int8]("127")
-	requireNoError(t, err)
-	if i8 != 127 {
-		t.Fatalf("got %d", i8)
-	}
-	_, err = validator.ParseStringTo[int8]("128")
-	if err == nil {
-		t.Fatalf("expected int8 overflow")
-	}
-	var of *validator.OverflowError
-	if !errors.As(err, &of) {
-		t.Fatalf("expected OverflowError, got %T", err)
-	}
-
-	i16, err := validator.ParseStringTo[int16]("-32768")
-	requireNoError(t, err)
-	if i16 != -32768 {
-		t.Fatalf("got %d", i16)
-	}
-	_, err = validator.ParseStringTo[int16]("32768")
-	requireError(t, err)
-
-	i32, err := validator.ParseStringTo[int32]("2147483647")
-	requireNoError(t, err)
-	if i32 != 2147483647 {
-		t.Fatalf("got %d", i32)
-	}
-	_, err = validator.ParseStringTo[int32]("2147483648")
-	requireError(t, err)
-
-	i64, err := validator.ParseStringTo[int64]("9223372036854775807")
-	requireNoError(t, err)
-	if i64 != 9223372036854775807 {
-		t.Fatalf("got %d", i64)
-	}
-
-	u8, err := validator.ParseStringTo[uint8]("255")
-	requireNoError(t, err)
-	if u8 != 255 {
-		t.Fatalf("got %d", u8)
-	}
-	_, err = validator.ParseStringTo[uint8]("256")
-	requireError(t, err)
-
-	u16, err := validator.ParseStringTo[uint16]("65535")
-	requireNoError(t, err)
-	if u16 != 65535 {
-		t.Fatalf("got %d", u16)
-	}
-	_, err = validator.ParseStringTo[uint16]("65536")
-	requireError(t, err)
-
-	u32, err := validator.ParseStringTo[uint32]("4294967295")
-	requireNoError(t, err)
-	if u32 != 4294967295 {
-		t.Fatalf("got %d", u32)
-	}
-	_, err = validator.ParseStringTo[uint32]("4294967296")
-	requireError(t, err)
-
-	u64, err := validator.ParseStringTo[uint64]("18446744073709551615")
-	requireNoError(t, err)
-	if u64 != 18446744073709551615 {
-		t.Fatalf("got %d", u64)
-	}
-	_, err = validator.ParseStringTo[uint64]("-1")
-	requireError(t, err)
-
-	f32, err := validator.ParseStringTo[float32]("3.14")
-	requireNoError(t, err)
-	if float32(f32) < 3.139 || float32(f32) > 3.141 {
-		t.Fatalf("got %v", f32)
-	}
-	f64, err := validator.ParseStringTo[float64]("2.718281828459045")
-	requireNoError(t, err)
-	if f64 != 2.718281828459045 {
-		t.Fatalf("got %v", f64)
-	}
-
-	tm, err := validator.ParseStringTo[time.Time]("2024-06-01")
-	requireNoError(t, err)
-	if tm.Year() != 2024 {
-		t.Fatalf("got year=%d", tm.Year())
-	}
-	tm2, err := validator.ParseStringTo[time.Time]("2024-06-01T12:34:56Z")
-	requireNoError(t, err)
-	if tm2.Year() != 2024 || tm2.Month() != time.June {
-		t.Fatalf("got %v", tm2)
-	}
-	_, err = validator.ParseStringTo[time.Time]("not a time at all")
-	requireError(t, err)
-}
-
-func TestOverflowError_Unwrap(t *testing.T) {
-	e := &validator.OverflowError{Type: "int32", Err: validator.ErrIntegerOverflow}
-	if !errors.Is(e, validator.ErrIntegerOverflow) {
-		t.Fatalf("errors.Is should match underlying ErrIntegerOverflow")
-	}
-	if e.Error() == "" {
-		t.Fatalf("Error() should not be empty")
-	}
-	e2 := &validator.OverflowError{Type: "uint"}
-	if e2.Error() == "" {
-		t.Fatalf("Error() should not be empty even when Err is nil")
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			requireName(s.T(), tt.v, tt.name)
+			for _, in := range tt.valid {
+				requireNoError(s.T(), tt.v.Validate(in))
+			}
+			for _, in := range tt.invalid {
+				requireError(s.T(), tt.v.Validate(in))
+			}
+		})
 	}
 }
 
-func TestConstraintProvider(t *testing.T) {
-	mp := validator.MapConstraintProvider{
-		"Product|Name": {Required: true, MaxLength: 32},
+func (s *ValidatorSuite) TestCompareValidatorsOneOf() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{name: "string one_of", run: func() {
+			oneStr := validator.OneOf("CREATED", "PAID")
+			requireName(s.T(), oneStr, "one_of")
+			requireNoError(s.T(), oneStr.Validate("CREATED"))
+			requireError(s.T(), oneStr.Validate("REFUNDED"))
+		}},
+		{name: "int one_of", run: func() {
+			oneInt := validator.OneOf(1, 2, 3)
+			requireNoError(s.T(), oneInt.Validate(1))
+			requireError(s.T(), oneInt.Validate(4))
+		}},
+		{name: "time one_of", run: func() {
+			oneTm := validator.OneOf(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+			requireNoError(s.T(), oneTm.Validate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)))
+			requireError(s.T(), oneTm.Validate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
+		}},
 	}
-	fc, ok := mp.For("Product", "Name")
-	if !ok {
-		t.Fatalf("expected match")
-	}
-	if !fc.Required || fc.MaxLength != 32 {
-		t.Fatalf("got %+v", fc)
-	}
-	_, ok = mp.For("Product", "Unknown")
-	if ok {
-		t.Fatalf("expected miss")
-	}
-
-	noop := validator.NoOpConstraintProvider{}
-	_, ok = noop.For("X", "Y")
-	if ok {
-		t.Fatalf("noop always returns false")
-	}
-
-	validator.SetGlobalConstraintProvider(validator.MapConstraintProvider{
-		"X|Y": {Required: true, MaxLength: 100, Precision: 8, Scale: 2},
-	})
-	defer validator.SetGlobalConstraintProvider(nil)
-	gfc, ok := validator.GlobalConstraintsFor("X", "Y")
-	if !ok {
-		t.Fatalf("expected global hit")
-	}
-	if !gfc.Required || gfc.MaxLength != 100 || gfc.Precision != 8 || gfc.Scale != 2 {
-		t.Fatalf("got %+v", gfc)
-	}
-	_, ok = validator.GlobalConstraintsFor("X", "Z")
-	if ok {
-		t.Fatalf("expected global miss")
+	for _, tt := range tests {
+		s.Run(tt.name, func() { tt.run() })
 	}
 }
 
-func TestErrorsSentinels(t *testing.T) {
-	errs := []error{
-		validator.ErrRequired,
-		validator.ErrLengthMin,
-		validator.ErrLengthMax,
-		validator.ErrNotValidEmail,
-		validator.ErrNotValidURL,
-		validator.ErrNotValidUUID,
-		validator.ErrNotOneOf,
-		validator.ErrMustGt,
-		validator.ErrMustGte,
-		validator.ErrMustLt,
-		validator.ErrMustLte,
-		validator.ErrMustBetween,
-		validator.ErrMustBeTrue,
-		validator.ErrMustBeFalse,
-		validator.ErrDecimalPrecision,
-		validator.ErrIntegerOverflow,
-		validator.ErrTypeMismatch,
+func (s *ValidatorSuite) TestCompareValidatorsInequalities() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{name: "gt", run: func() {
+			gt := validator.Gt[int](10)
+			requireName(s.T(), gt, "gt")
+			requireNoError(s.T(), gt.Validate(11))
+			requireError(s.T(), gt.Validate(10))
+		}},
+		{name: "gte", run: func() {
+			gte := validator.Gte[int64](10)
+			requireName(s.T(), gte, "gte")
+			requireNoError(s.T(), gte.Validate(10))
+			requireNoError(s.T(), gte.Validate(11))
+			requireError(s.T(), gte.Validate(9))
+		}},
+		{name: "lt", run: func() {
+			lt := validator.Lt[float64](3.14)
+			requireName(s.T(), lt, "lt")
+			requireNoError(s.T(), lt.Validate(3.0))
+			requireError(s.T(), lt.Validate(3.14))
+		}},
+		{name: "lte", run: func() {
+			lte := validator.Lte[time.Time](time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))
+			requireName(s.T(), lte, "lte")
+			requireNoError(s.T(), lte.Validate(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)))
+			requireNoError(s.T(), lte.Validate(time.Date(2023, 12, 31, 0, 0, 0, 0, time.UTC)))
+			requireError(s.T(), lte.Validate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)))
+		}},
+		{name: "between", run: func() {
+			btw := validator.Between[int](1, 10)
+			requireName(s.T(), btw, "between")
+			requireNoError(s.T(), btw.Validate(1))
+			requireNoError(s.T(), btw.Validate(5))
+			requireNoError(s.T(), btw.Validate(10))
+			requireError(s.T(), btw.Validate(0))
+			requireError(s.T(), btw.Validate(11))
+		}},
+		{name: "positive", run: func() {
+			pos := validator.Positive[int]()
+			requireName(s.T(), pos, "positive")
+			requireNoError(s.T(), pos.Validate(1))
+			requireError(s.T(), pos.Validate(0))
+			requireError(s.T(), pos.Validate(-1))
+		}},
+		{name: "negative", run: func() {
+			neg := validator.Negative[float64]()
+			requireName(s.T(), neg, "negative")
+			requireNoError(s.T(), neg.Validate(-0.1))
+			requireError(s.T(), neg.Validate(0))
+			requireError(s.T(), neg.Validate(1.5))
+		}},
 	}
-	for _, e := range errs {
-		if e == nil || e.Error() == "" {
-			t.Fatalf("invalid sentinel %+v", e)
-		}
+	for _, tt := range tests {
+		s.Run(tt.name, func() { tt.run() })
+	}
+}
+
+func (s *ValidatorSuite) TestCompareValidatorsDecimalString() {
+	tests := []struct {
+		name    string
+		in      string
+		wantErr bool
+	}{
+		{name: "1234.56", in: "1234.56", wantErr: false},
+		{name: ".56", in: ".56", wantErr: false},
+		{name: "-1234.56", in: "-1234.56", wantErr: false},
+		{name: "0", in: "0", wantErr: false},
+		{name: "12345.6", in: "12345.6", wantErr: false},
+		{name: "123456.7", in: "123456.7", wantErr: true},
+		{name: "12.345", in: "12.345", wantErr: true},
+		{name: "1.2e3", in: "1.2e3", wantErr: true},
+		{name: "12.ab", in: "12.ab", wantErr: true},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			d := validator.DecimalString(6, 2)
+			requireName(s.T(), d, "decimal_string")
+			if tt.wantErr {
+				requireError(s.T(), d.Validate(tt.in))
+			} else {
+				requireNoError(s.T(), d.Validate(tt.in))
+			}
+		})
+	}
+}
+
+func (s *ValidatorSuite) TestCompareValidatorsDecimalFloat() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{name: "float64", run: func() {
+			d := validator.Decimal[float64](6, 2)
+			requireName(s.T(), d, "decimal")
+			requireNoError(s.T(), d.Validate(1234.56))
+			requireError(s.T(), d.Validate(12345.6))
+			requireError(s.T(), d.Validate(12.345))
+		}},
+		{name: "float32", run: func() {
+			d32 := validator.Decimal[float32](5, 2)
+			requireNoError(s.T(), d32.Validate(123.45))
+			requireError(s.T(), d32.Validate(12345.0))
+		}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() { tt.run() })
+	}
+}
+
+func (s *ValidatorSuite) TestBoolValidators() {
+	tests := []struct {
+		name    string
+		v       validator.Validator[bool]
+		valid   []bool
+		invalid []bool
+	}{
+		{name: "be_true", v: validator.BeTrue(), valid: []bool{true}, invalid: []bool{false}},
+		{name: "be_false", v: validator.BeFalse(), valid: []bool{false}, invalid: []bool{true}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			requireName(s.T(), tt.v, tt.name)
+			for _, in := range tt.valid {
+				requireNoError(s.T(), tt.v.Validate(in))
+			}
+			for _, in := range tt.invalid {
+				requireError(s.T(), tt.v.Validate(in))
+			}
+		})
+	}
+}
+
+func (s *ValidatorSuite) TestParseStringTo() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{name: "string", run: func() {
+			got, err := validator.ParseStringTo[string]("hello")
+			requireNoError(s.T(), err)
+			s.Require().Equal("hello", got)
+		}},
+		{name: "bool", run: func() {
+			b, err := validator.ParseStringTo[bool]("true")
+			requireNoError(s.T(), err)
+			s.Require().True(b)
+			_, err = validator.ParseStringTo[bool]("notbool")
+			requireError(s.T(), err)
+		}},
+		{name: "int8", run: func() {
+			i8, err := validator.ParseStringTo[int8]("127")
+			requireNoError(s.T(), err)
+			s.Require().Equal(int8(127), i8)
+			_, err = validator.ParseStringTo[int8]("128")
+			s.Require().Error(err)
+			var of *validator.OverflowError
+			s.Require().ErrorAs(err, &of)
+		}},
+		{name: "int16", run: func() {
+			i16, err := validator.ParseStringTo[int16]("-32768")
+			requireNoError(s.T(), err)
+			s.Require().Equal(int16(-32768), i16)
+			_, err = validator.ParseStringTo[int16]("32768")
+			requireError(s.T(), err)
+		}},
+		{name: "int32", run: func() {
+			i32, err := validator.ParseStringTo[int32]("2147483647")
+			requireNoError(s.T(), err)
+			s.Require().Equal(int32(2147483647), i32)
+			_, err = validator.ParseStringTo[int32]("2147483648")
+			requireError(s.T(), err)
+		}},
+		{name: "int64", run: func() {
+			i64, err := validator.ParseStringTo[int64]("9223372036854775807")
+			requireNoError(s.T(), err)
+			s.Require().Equal(int64(9223372036854775807), i64)
+		}},
+		{name: "uint8", run: func() {
+			u8, err := validator.ParseStringTo[uint8]("255")
+			requireNoError(s.T(), err)
+			s.Require().Equal(uint8(255), u8)
+			_, err = validator.ParseStringTo[uint8]("256")
+			requireError(s.T(), err)
+		}},
+		{name: "uint16", run: func() {
+			u16, err := validator.ParseStringTo[uint16]("65535")
+			requireNoError(s.T(), err)
+			s.Require().Equal(uint16(65535), u16)
+			_, err = validator.ParseStringTo[uint16]("65536")
+			requireError(s.T(), err)
+		}},
+		{name: "uint32", run: func() {
+			u32, err := validator.ParseStringTo[uint32]("4294967295")
+			requireNoError(s.T(), err)
+			s.Require().Equal(uint32(4294967295), u32)
+			_, err = validator.ParseStringTo[uint32]("4294967296")
+			requireError(s.T(), err)
+		}},
+		{name: "uint64", run: func() {
+			u64, err := validator.ParseStringTo[uint64]("18446744073709551615")
+			requireNoError(s.T(), err)
+			s.Require().Equal(uint64(18446744073709551615), u64)
+			_, err = validator.ParseStringTo[uint64]("-1")
+			requireError(s.T(), err)
+		}},
+		{name: "float32", run: func() {
+			f32, err := validator.ParseStringTo[float32]("3.14")
+			requireNoError(s.T(), err)
+			s.Require().True(float32(f32) >= 3.139 && float32(f32) <= 3.141, "got %v", f32)
+		}},
+		{name: "float64", run: func() {
+			f64, err := validator.ParseStringTo[float64]("2.718281828459045")
+			requireNoError(s.T(), err)
+			s.Require().Equal(2.718281828459045, f64)
+		}},
+		{name: "time", run: func() {
+			tm, err := validator.ParseStringTo[time.Time]("2024-06-01")
+			requireNoError(s.T(), err)
+			s.Require().Equal(2024, tm.Year())
+			tm2, err := validator.ParseStringTo[time.Time]("2024-06-01T12:34:56Z")
+			requireNoError(s.T(), err)
+			s.Require().Equal(2024, tm2.Year())
+			s.Require().Equal(time.June, tm2.Month())
+			_, err = validator.ParseStringTo[time.Time]("not a time at all")
+			requireError(s.T(), err)
+		}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() { tt.run() })
+	}
+}
+
+func (s *ValidatorSuite) TestOverflowErrorUnwrap() {
+	tests := []struct {
+		name   string
+		e      *validator.OverflowError
+		wantIs error
+	}{
+		{name: "wraps underlying error", e: &validator.OverflowError{Type: "int32", Err: validator.ErrIntegerOverflow}, wantIs: validator.ErrIntegerOverflow},
+		{name: "nil underlying error", e: &validator.OverflowError{Type: "uint"}, wantIs: nil},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			if tt.wantIs != nil {
+				s.Require().ErrorIs(tt.e, tt.wantIs)
+			}
+			s.Require().NotEmpty(tt.e.Error())
+		})
+	}
+}
+
+func (s *ValidatorSuite) TestConstraintProvider() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{name: "map constraint provider", run: func() {
+			mp := validator.MapConstraintProvider{
+				"Product|Name": {Required: true, MaxLength: 32},
+			}
+			fc, ok := mp.For("Product", "Name")
+			s.Require().True(ok, "expected match")
+			s.Require().True(fc.Required, "got %+v", fc)
+			s.Require().Equal(32, fc.MaxLength, "got %+v", fc)
+			_, ok = mp.For("Product", "Unknown")
+			s.Require().False(ok, "expected miss")
+		}},
+		{name: "noop constraint provider", run: func() {
+			noop := validator.NoOpConstraintProvider{}
+			_, ok := noop.For("X", "Y")
+			s.Require().False(ok, "noop always returns false")
+		}},
+		{name: "global constraint provider", run: func() {
+			validator.SetGlobalConstraintProvider(validator.MapConstraintProvider{
+				"X|Y": {Required: true, MaxLength: 100, Precision: 8, Scale: 2},
+			})
+			defer validator.SetGlobalConstraintProvider(nil)
+			gfc, ok := validator.GlobalConstraintsFor("X", "Y")
+			s.Require().True(ok, "expected global hit")
+			s.Require().True(gfc.Required, "got %+v", gfc)
+			s.Require().Equal(100, gfc.MaxLength, "got %+v", gfc)
+			s.Require().Equal(8, gfc.Precision, "got %+v", gfc)
+			s.Require().Equal(2, gfc.Scale, "got %+v", gfc)
+			_, ok = validator.GlobalConstraintsFor("X", "Z")
+			s.Require().False(ok, "expected global miss")
+		}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() { tt.run() })
+	}
+}
+
+func (s *ValidatorSuite) TestErrorsSentinels() {
+	tests := []struct {
+		name string
+		e    error
+	}{
+		{name: "ErrRequired", e: validator.ErrRequired},
+		{name: "ErrLengthMin", e: validator.ErrLengthMin},
+		{name: "ErrLengthMax", e: validator.ErrLengthMax},
+		{name: "ErrNotValidEmail", e: validator.ErrNotValidEmail},
+		{name: "ErrNotValidURL", e: validator.ErrNotValidURL},
+		{name: "ErrNotValidUUID", e: validator.ErrNotValidUUID},
+		{name: "ErrNotOneOf", e: validator.ErrNotOneOf},
+		{name: "ErrMustGt", e: validator.ErrMustGt},
+		{name: "ErrMustGte", e: validator.ErrMustGte},
+		{name: "ErrMustLt", e: validator.ErrMustLt},
+		{name: "ErrMustLte", e: validator.ErrMustLte},
+		{name: "ErrMustBetween", e: validator.ErrMustBetween},
+		{name: "ErrMustBeTrue", e: validator.ErrMustBeTrue},
+		{name: "ErrMustBeFalse", e: validator.ErrMustBeFalse},
+		{name: "ErrDecimalPrecision", e: validator.ErrDecimalPrecision},
+		{name: "ErrIntegerOverflow", e: validator.ErrIntegerOverflow},
+		{name: "ErrTypeMismatch", e: validator.ErrTypeMismatch},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Require().NotNil(tt.e)
+			s.Require().NotEmpty(tt.e.Error())
+		})
 	}
 }

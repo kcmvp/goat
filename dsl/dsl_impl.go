@@ -74,6 +74,16 @@ func (a Attribute[T]) colMeta() Mapping[T] {
 	return a()
 }
 
+// Mapping returns the field metadata behind the attribute.
+//
+// It is the exported counterpart of colMeta: non-SQL layers (such as web) bind to a
+// generated attribute by requiring Mapping(), whose signature carries T. That is what
+// makes mixing attributes of a different entity a compile error, without the caller
+// importing any SQL semantics.
+func (a Attribute[T]) Mapping() Mapping[T] {
+	return a()
+}
+
 func (a Attribute[T]) resultType() reflect.Type {
 	return a().Type()
 }

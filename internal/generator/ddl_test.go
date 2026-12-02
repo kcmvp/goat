@@ -7,7 +7,17 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/suite"
 )
+
+type DDLSsuite struct {
+	suite.Suite
+}
+
+func TestDDLSsuite(t *testing.T) {
+	suite.Run(t, new(DDLSsuite))
+}
 
 func projectRoot(t *testing.T) string {
 	t.Helper()
@@ -99,39 +109,27 @@ func assertEqualGolden(t *testing.T, got, goldenRelPath string) {
 	t.Fatal(diff.String())
 }
 
-func TestRenderSchemaDDL_MySQL(t *testing.T) {
-	models := loadModels(t)
-	got, err := RenderSchemaDDL(models, "mysql")
-	if err != nil {
-		t.Fatalf("RenderSchemaDDL(mysql) error = %v", err)
+func (s *DDLSsuite) TestRenderSchemaDDL() {
+	tests := []struct {
+		name    string
+		dialect string
+		golden  string
+		extra   string
+	}{
+		{name: "mysql", dialect: "mysql", golden: filepath.Join("testdata", "golden", "mysql.sql")},
+		{name: "postgres", dialect: "postgres", golden: filepath.Join("testdata", "golden", "postgres.sql")},
+		{name: "sqlite", dialect: "sqlite", golden: filepath.Join("testdata", "golden", "sqlite.sql")},
+		{name: "mysql_with_extra", dialect: "mysql", golden: filepath.Join("testdata", "golden", "mysql_with_extra.sql"), extra: "./testdata/business_extra_test.sql"},
 	}
-	assertEqualGolden(t, got, filepath.Join("testdata", "golden", "mysql.sql"))
-}
-
-func TestRenderSchemaDDL_Postgres(t *testing.T) {
-	models := loadModels(t)
-	got, err := RenderSchemaDDL(models, "postgres")
-	if err != nil {
-		t.Fatalf("RenderSchemaDDL(postgres) error = %v", err)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			models := loadModels(s.T())
+			got, err := RenderSchemaDDL(models, tt.dialect)
+			s.Require().NoError(err, "RenderSchemaDDL(%s)", tt.dialect)
+			if tt.extra != "" {
+				got = mergeExtraSSOT(s.T(), got, tt.extra)
+			}
+			assertEqualGolden(s.T(), got, tt.golden)
+		})
 	}
-	assertEqualGolden(t, got, filepath.Join("testdata", "golden", "postgres.sql"))
-}
-
-func TestRenderSchemaDDL_SQLite(t *testing.T) {
-	models := loadModels(t)
-	got, err := RenderSchemaDDL(models, "sqlite")
-	if err != nil {
-		t.Fatalf("RenderSchemaDDL(sqlite) error = %v", err)
-	}
-	assertEqualGolden(t, got, filepath.Join("testdata", "golden", "sqlite.sql"))
-}
-
-func TestRenderSchemaDDL_MySQL_WithExtra(t *testing.T) {
-	models := loadModels(t)
-	ssot1, err := RenderSchemaDDL(models, "mysql")
-	if err != nil {
-		t.Fatalf("RenderSchemaDDL(mysql) error = %v", err)
-	}
-	got := mergeExtraSSOT(t, ssot1, "./testdata/business_extra_test.sql")
-	assertEqualGolden(t, got, filepath.Join("testdata", "golden", "mysql_with_extra.sql"))
 }

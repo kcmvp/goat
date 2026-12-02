@@ -3,9 +3,7 @@ package sqlx
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/kcmvp/goat/dsl"
@@ -13,6 +11,7 @@ import (
 	"github.com/kcmvp/goat/record"
 	"github.com/kcmvp/goat/testdata/models"
 	"github.com/kcmvp/goat/validator"
+	"github.com/stretchr/testify/suite"
 )
 
 type fakeResult struct{}
@@ -41,186 +40,336 @@ func (r *fakeRunner) QueryRowContext(ctx context.Context, query string, args ...
 	panic("not used")
 }
 
-func TestPOFromMap_BindsByNameAndBuildInsert(t *testing.T) {
-	m := map[string]any{
-		"ID":         "ORD-1",
-		"CustomerID": "C-1",
-	}
-	po, err := POFromMap[models.Order](m, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+type POSuite struct {
+	suite.Suite
+}
 
-	query, args, err := buildInsert(persistent.MySQLDialect, po)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func TestPOSuite(t *testing.T) {
+	suite.Run(t, new(POSuite))
+}
+
+func (s *POSuite) TestPOFromMapBindsByNameAndBuildInsert() {
+	tests := []struct {
+		name      string
+		m         map[string]any
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "binds by name and builds insert",
+			m:         map[string]any{"ID": "ORD-1", "CustomerID": "C-1"},
+			wantQuery: "INSERT INTO orders (id, customer_id) VALUES (?, ?)",
+			wantArgs:  []any{"ORD-1", "C-1"},
+		},
 	}
-	if query != "INSERT INTO orders (id, customer_id) VALUES (?, ?)" {
-		t.Fatalf("unexpected query: %s", query)
-	}
-	if len(args) != 2 || args[0] != "ORD-1" || args[1] != "C-1" {
-		t.Fatalf("unexpected args: %#v", args)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromMap[models.Order](tt.m, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+
+			query, args, err := buildInsert(persistent.MySQLDialect, po)
+			s.Require().NoError(err)
+			s.Assert().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
 	}
 }
 
-func TestPOFromMap_TypeMismatch(t *testing.T) {
-	m := map[string]any{
-		"CustomerID": 123,
+func (s *POSuite) TestPOFromMapTypeMismatch() {
+	tests := []struct {
+		name string
+		m    map[string]any
+	}{
+		{
+			name: "type mismatch",
+			m:    map[string]any{"CustomerID": 123},
+		},
 	}
-	_, err := POFromMap[models.Order](m, models.OrderSch.CustomerID)
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestPOFromRow_StrictMissingIsError(t *testing.T) {
-	row := record.New(models.OrderSch.ID)
-	row.Set(models.OrderSch.ID, "ORD-1")
-	_, err := POFromRow[models.Order](row, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err == nil {
-		t.Fatalf("expected error")
-	}
-}
-
-func TestSaveContext_RewritesPostgresPlaceholders(t *testing.T) {
-	runner := &fakeRunner{}
-	s := &Session{
-		dialect: persistent.PostgresDialect,
-		runner:  runner,
-	}
-	ctx := WithSession(context.Background(), s)
-
-	m := map[string]any{
-		"ID": "ORD-1",
-	}
-	po, err := POFromMap[models.Order](m, models.OrderSch.ID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if _, err := SaveContext(ctx, po); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if runner.query != "INSERT INTO orders (id) VALUES ($1)" {
-		t.Fatalf("unexpected query: %s", runner.query)
-	}
-	if len(runner.args) != 1 || runner.args[0] != "ORD-1" {
-		t.Fatalf("unexpected args: %#v", runner.args)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			_, err := POFromMap[models.Order](tt.m, models.OrderSch.CustomerID)
+			s.Require().Error(err)
+		})
 	}
 }
 
-func TestBuildInsertMany(t *testing.T) {
-	po1, err := POFromMap[models.Order](map[string]any{
-		"ID":         "ORD-1",
-		"CustomerID": "C-1",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestPOFromRowStrictMissingIsError() {
+	tests := []struct {
+		name string
+	}{
+		{
+			name: "strict missing is error",
+		},
 	}
-	po2, err := POFromMap[models.Order](map[string]any{
-		"ID":         "ORD-2",
-		"CustomerID": "C-2",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	query, args, err := buildInsertMany(persistent.MySQLDialect, po1, po2)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if query != "INSERT INTO orders (id, customer_id) VALUES (?, ?), (?, ?)" {
-		t.Fatalf("unexpected query: %s", query)
-	}
-	wantArgs := []any{"ORD-1", "C-1", "ORD-2", "C-2"}
-	if len(args) != len(wantArgs) {
-		t.Fatalf("unexpected args len: %#v", args)
-	}
-	for i := range wantArgs {
-		if args[i] != wantArgs[i] {
-			t.Fatalf("unexpected args: %#v", args)
-		}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			row := record.New(models.OrderSch.ID)
+			row.Set(models.OrderSch.ID, "ORD-1")
+			_, err := POFromRow[models.Order](row, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().Error(err)
+		})
 	}
 }
 
-func TestBuildInsertMany_RequiresExactColumnAlignment(t *testing.T) {
-	po1, err := POFromMap[models.Order](map[string]any{
-		"ID":         "ORD-1",
-		"CustomerID": "C-1",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestPOFromRecordResolvesLeafValuesAndBuildInsert() {
+	tests := []struct {
+		name      string
+		rec       *record.ValueRecord
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			// JSON keys ("customer_id") resolve for attrs addressed by Go name ("CustomerID").
+			name:      "record keys resolve by name and column",
+			rec:       record.FromValues(map[string]any{"id": "ORD-1", "customer_id": "C-1"}),
+			wantQuery: "INSERT INTO orders (id, customer_id) VALUES (?, ?)",
+			wantArgs:  []any{"ORD-1", "C-1"},
+		},
 	}
-	po2, err := POFromMap[models.Order](map[string]any{
-		"ID": "ORD-2",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRecord[models.Order](tt.rec, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
 
-	if _, _, err := buildInsertMany(persistent.MySQLDialect, po1, po2); err == nil {
-		t.Fatalf("expected alignment error")
+			query, args, err := buildInsert(persistent.MySQLDialect, po)
+			s.Require().NoError(err)
+			s.Assert().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
 	}
 }
 
-func TestBuildInsertMany_RequiresSameTable(t *testing.T) {
-	po1, err := POFromMap[models.Order](map[string]any{
-		"ID": "ORD-1",
-	}, models.OrderSch.ID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestPOFromRecordSkipsAbsentFields() {
+	tests := []struct {
+		name      string
+		rec       *record.ValueRecord
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "absent attribute is skipped, letting DB defaults apply",
+			rec:       record.FromValues(map[string]any{"customer_id": "C-1"}),
+			wantQuery: "INSERT INTO orders (customer_id) VALUES (?)",
+			wantArgs:  []any{"C-1"},
+		},
 	}
-	po2, err := POFromMap[models.Product](map[string]any{
-		"ID": "P-1",
-	}, models.ProductSch.ID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRecord[models.Order](tt.rec, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
 
-	if _, _, err := buildInsertMany(persistent.MySQLDialect, po1, po2); err == nil {
-		t.Fatalf("expected table mismatch error")
+			_, ok := po.Get(models.OrderSch.ID)
+			s.Assert().False(ok, "ID should stay absent")
+
+			query, args, err := buildInsert(persistent.MySQLDialect, po)
+			s.Require().NoError(err)
+			s.Assert().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
 	}
 }
 
-func TestSaveAllContext_RewritesPostgresPlaceholders(t *testing.T) {
-	runner := &fakeRunner{}
-	s := &Session{
-		dialect: persistent.PostgresDialect,
-		runner:  runner,
+func (s *POSuite) TestPOFromRecordTypeMismatchReturnsError() {
+	tests := []struct {
+		name string
+		rec  *record.ValueRecord
+	}{
+		{
+			// Status is an int attribute; the record carries it as a string.
+			name: "type mismatch returns error",
+			rec:  record.FromValues(map[string]any{"status": "not-an-int"}),
+		},
 	}
-	ctx := WithSession(context.Background(), s)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			_, err := POFromRecord[models.Order](tt.rec, models.OrderSch.Status)
+			s.Require().Error(err)
+		})
+	}
+}
 
-	po1, err := POFromMap[models.Order](map[string]any{
-		"ID":         "ORD-1",
-		"CustomerID": "C-1",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestAssignmentsFromRecordBuildsUpdate() {
+	tests := []struct {
+		name      string
+		rec       *record.ValueRecord
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "only present attributes yield assignments",
+			rec:       record.FromValues(map[string]any{"customer_id": "C-2"}),
+			wantQuery: "UPDATE orders SET customer_id = ? WHERE id = ?",
+			wantArgs:  []any{"C-2", "ORD-1"},
+		},
 	}
-	po2, err := POFromMap[models.Order](map[string]any{
-		"ID":         "ORD-2",
-		"CustomerID": "C-2",
-	}, models.OrderSch.ID, models.OrderSch.CustomerID)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			as, err := AssignmentsFromRecord[models.Order](tt.rec, models.OrderSch.CustomerID, models.OrderSch.Status)
+			s.Require().NoError(err)
+			s.Require().Len(as, 1, "only the present attribute should yield an assignment")
 
-	if _, err := SaveAllContext(ctx, po1, po2); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+			query, args := dsl.Update[models.Order]().
+				Set(as...).
+				Where(dsl.Eq(models.OrderSch.ID, "ORD-1")).
+				Build()
+			s.Assert().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
 	}
+}
 
-	if runner.query != "INSERT INTO orders (id, customer_id) VALUES ($1, $2), ($3, $4)" {
-		t.Fatalf("unexpected query: %s", runner.query)
+func (s *POSuite) TestSaveContextRewritesPostgresPlaceholders() {
+	tests := []struct {
+		name      string
+		m         map[string]any
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "rewrites postgres placeholders",
+			m:         map[string]any{"ID": "ORD-1"},
+			wantQuery: "INSERT INTO orders (id) VALUES ($1)",
+			wantArgs:  []any{"ORD-1"},
+		},
 	}
-	wantArgs := []any{"ORD-1", "C-1", "ORD-2", "C-2"}
-	if len(runner.args) != len(wantArgs) {
-		t.Fatalf("unexpected args len: %#v", runner.args)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			runner := &fakeRunner{}
+			sess := &Session{
+				dialect: persistent.PostgresDialect,
+				runner:  runner,
+			}
+			ctx := WithSession(context.Background(), sess)
+
+			po, err := POFromMap[models.Order](tt.m, models.OrderSch.ID)
+			s.Require().NoError(err)
+
+			_, err = SaveContext(ctx, po)
+			s.Require().NoError(err)
+
+			s.Assert().Equal(tt.wantQuery, runner.query)
+			s.Assert().Equal(tt.wantArgs, runner.args)
+		})
 	}
-	for i := range wantArgs {
-		if runner.args[i] != wantArgs[i] {
-			t.Fatalf("unexpected args: %#v", runner.args)
-		}
+}
+
+func (s *POSuite) TestBuildInsertMany() {
+	tests := []struct {
+		name      string
+		m1        map[string]any
+		m2        map[string]any
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "build insert many",
+			m1:        map[string]any{"ID": "ORD-1", "CustomerID": "C-1"},
+			m2:        map[string]any{"ID": "ORD-2", "CustomerID": "C-2"},
+			wantQuery: "INSERT INTO orders (id, customer_id) VALUES (?, ?), (?, ?)",
+			wantArgs:  []any{"ORD-1", "C-1", "ORD-2", "C-2"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po1, err := POFromMap[models.Order](tt.m1, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+			po2, err := POFromMap[models.Order](tt.m2, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+
+			query, args, err := buildInsertMany(persistent.MySQLDialect, po1, po2)
+			s.Require().NoError(err)
+			s.Assert().Equal(tt.wantQuery, query)
+			s.Assert().Equal(tt.wantArgs, args)
+		})
+	}
+}
+
+func (s *POSuite) TestBuildInsertManyRequiresExactColumnAlignment() {
+	tests := []struct {
+		name string
+		m1   map[string]any
+		m2   map[string]any
+	}{
+		{
+			name: "requires exact column alignment",
+			m1:   map[string]any{"ID": "ORD-1", "CustomerID": "C-1"},
+			m2:   map[string]any{"ID": "ORD-2"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po1, err := POFromMap[models.Order](tt.m1, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+			po2, err := POFromMap[models.Order](tt.m2, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+
+			_, _, err = buildInsertMany(persistent.MySQLDialect, po1, po2)
+			s.Require().Error(err)
+		})
+	}
+}
+
+func (s *POSuite) TestBuildInsertManyRequiresSameTable() {
+	tests := []struct {
+		name string
+		m1   map[string]any
+		m2   map[string]any
+	}{
+		{
+			name: "requires same table",
+			m1:   map[string]any{"ID": "ORD-1"},
+			m2:   map[string]any{"ID": "P-1"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po1, err := POFromMap[models.Order](tt.m1, models.OrderSch.ID)
+			s.Require().NoError(err)
+			po2, err := POFromMap[models.Product](tt.m2, models.ProductSch.ID)
+			s.Require().NoError(err)
+
+			_, _, err = buildInsertMany(persistent.MySQLDialect, po1, po2)
+			s.Require().Error(err)
+		})
+	}
+}
+
+func (s *POSuite) TestSaveAllContextRewritesPostgresPlaceholders() {
+	tests := []struct {
+		name      string
+		m1        map[string]any
+		m2        map[string]any
+		wantQuery string
+		wantArgs  []any
+	}{
+		{
+			name:      "rewrites postgres placeholders",
+			m1:        map[string]any{"ID": "ORD-1", "CustomerID": "C-1"},
+			m2:        map[string]any{"ID": "ORD-2", "CustomerID": "C-2"},
+			wantQuery: "INSERT INTO orders (id, customer_id) VALUES ($1, $2), ($3, $4)",
+			wantArgs:  []any{"ORD-1", "C-1", "ORD-2", "C-2"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			runner := &fakeRunner{}
+			sess := &Session{
+				dialect: persistent.PostgresDialect,
+				runner:  runner,
+			}
+			ctx := WithSession(context.Background(), sess)
+
+			po1, err := POFromMap[models.Order](tt.m1, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+			po2, err := POFromMap[models.Order](tt.m2, models.OrderSch.ID, models.OrderSch.CustomerID)
+			s.Require().NoError(err)
+
+			_, err = SaveAllContext(ctx, po1, po2)
+			s.Require().NoError(err)
+
+			s.Assert().Equal(tt.wantQuery, runner.query)
+			s.Assert().Equal(tt.wantArgs, runner.args)
+		})
 	}
 }
 
@@ -248,104 +397,136 @@ func withValidateConstraints(t *testing.T, provider validator.MapConstraintProvi
 	t.Cleanup(func() { validator.SetGlobalConstraintProvider(nil) })
 }
 
-func TestPOValidate_ProviderInjectedMaxLength(t *testing.T) {
-	withValidateConstraints(t, validator.MapConstraintProvider{
-		"poValidateModel|Name": {Required: true, MaxLength: 5},
-	})
+func (s *POSuite) TestPOValidateProviderInjectedMaxLength() {
+	tests := []struct {
+		name       string
+		provider   validator.MapConstraintProvider
+		value      string
+		wantField  string
+		wantSubstr string
+	}{
+		{
+			name:       "provider injected max length",
+			provider:   validator.MapConstraintProvider{"poValidateModel|Name": {Required: true, MaxLength: 5}},
+			value:      "abcdef",
+			wantField:  "Name",
+			wantSubstr: "max_length",
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
 
-	po := POOf[poValidateModel](poValidateSch.Name)
-	if err := po.Set(poValidateSch.Name, "abcdef"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+			po := POOf[poValidateModel](poValidateSch.Name)
+			s.Require().NoError(po.Set(poValidateSch.Name, tt.value))
 
-	err := po.Validate()
-	if err == nil {
-		t.Fatalf("expected validation error for over-length value")
-	}
+			err := po.Validate()
+			s.Require().Error(err)
 
-	var verr *POValidationError
-	if !errors.As(err, &verr) {
-		t.Fatalf("expected *POValidationError, got %T", err)
-	}
-	if _, ok := verr.Fields["Name"]; !ok {
-		t.Fatalf("expected field Name in error, got fields %v", verr.Fields)
-	}
-	if !strings.Contains(err.Error(), "max_length") {
-		t.Fatalf("expected error to mention max_length, got %q", err.Error())
+			var verr *POValidationError
+			s.Require().ErrorAs(err, &verr)
+			_, ok := verr.Fields[tt.wantField]
+			s.Assert().True(ok)
+			s.Assert().Contains(err.Error(), tt.wantSubstr)
+		})
 	}
 }
 
-func TestPOValidate_PartialAttrsOnlyValidatesRequestedColumn(t *testing.T) {
-	withValidateConstraints(t, validator.MapConstraintProvider{
-		"poValidateModel|ID":   {MaxLength: 5},
-		"poValidateModel|Name": {MaxLength: 5},
-	})
+func (s *POSuite) TestPOValidatePartialAttrsOnlyValidatesRequestedColumn() {
+	tests := []struct {
+		name        string
+		provider    validator.MapConstraintProvider
+		wantPresent string
+		wantAbsent  string
+	}{
+		{
+			name:        "partial attrs only validate requested column",
+			provider:    validator.MapConstraintProvider{"poValidateModel|ID": {MaxLength: 5}, "poValidateModel|Name": {MaxLength: 5}},
+			wantPresent: "Name",
+			wantAbsent:  "ID",
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
 
-	po := POOf[poValidateModel](poValidateSch.ID, poValidateSch.Name)
-	if err := po.Set(poValidateSch.ID, "abcdefg"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if err := po.Set(poValidateSch.Name, "abcdefg"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+			po := POOf[poValidateModel](poValidateSch.ID, poValidateSch.Name)
+			s.Require().NoError(po.Set(poValidateSch.ID, "abcdefg"))
+			s.Require().NoError(po.Set(poValidateSch.Name, "abcdefg"))
 
-	err := po.Validate(poValidateSch.Name)
-	if err == nil {
-		t.Fatalf("expected validation error")
-	}
-	var verr *POValidationError
-	if !errors.As(err, &verr) {
-		t.Fatalf("expected *POValidationError, got %T", err)
-	}
-	if _, ok := verr.Fields["Name"]; !ok {
-		t.Fatalf("expected field Name in error, got fields %v", verr.Fields)
-	}
-	if _, ok := verr.Fields["ID"]; ok {
-		t.Fatalf("field ID must not be validated when only Name is requested, got fields %v", verr.Fields)
+			err := po.Validate(poValidateSch.Name)
+			s.Require().Error(err)
+			var verr *POValidationError
+			s.Require().ErrorAs(err, &verr)
+			_, ok := verr.Fields[tt.wantPresent]
+			s.Assert().True(ok)
+			_, ok = verr.Fields[tt.wantAbsent]
+			s.Assert().False(ok)
+		})
 	}
 }
 
-func TestSaveContext_AutoValidateBlocksDirtyData(t *testing.T) {
-	withValidateConstraints(t, validator.MapConstraintProvider{
-		"poValidateModel|Name": {MaxLength: 5},
-	})
-
-	po := POOf[poValidateModel](poValidateSch.Name)
-	if err := po.Set(poValidateSch.Name, "abcdef"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestSaveContextAutoValidateBlocksDirtyData() {
+	tests := []struct {
+		name           string
+		provider       validator.MapConstraintProvider
+		value          string
+		wantExecCalled int
+	}{
+		{
+			name:           "auto validate blocks dirty data",
+			provider:       validator.MapConstraintProvider{"poValidateModel|Name": {MaxLength: 5}},
+			value:          "abcdef",
+			wantExecCalled: 0,
+		},
 	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
 
-	runner := &fakeRunner{}
-	s := &Session{dialect: persistent.MySQLDialect, runner: runner}
-	ctx := WithSession(context.Background(), s)
+			po := POOf[poValidateModel](poValidateSch.Name)
+			s.Require().NoError(po.Set(poValidateSch.Name, tt.value))
 
-	if _, err := SaveContext(ctx, po); err == nil {
-		t.Fatalf("expected validation error")
-	}
-	if runner.execCalledCount != 0 {
-		t.Fatalf("expected no SQL sent, execCalledCount = %d", runner.execCalledCount)
+			runner := &fakeRunner{}
+			sess := &Session{dialect: persistent.MySQLDialect, runner: runner}
+			ctx := WithSession(context.Background(), sess)
+
+			_, err := SaveContext(ctx, po)
+			s.Require().Error(err)
+			s.Assert().Equal(tt.wantExecCalled, runner.execCalledCount)
+		})
 	}
 }
 
-func TestSaveContext_ValidationDisabledReachesRunner(t *testing.T) {
-	withValidateConstraints(t, validator.MapConstraintProvider{
-		"poValidateModel|Name": {MaxLength: 5},
-	})
-
-	po := POOf[poValidateModel](poValidateSch.Name)
-	if err := po.Set(poValidateSch.Name, "abcdef"); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+func (s *POSuite) TestSaveContextValidationDisabledReachesRunner() {
+	tests := []struct {
+		name           string
+		provider       validator.MapConstraintProvider
+		value          string
+		wantExecCalled int
+	}{
+		{
+			name:           "validation disabled reaches runner",
+			provider:       validator.MapConstraintProvider{"poValidateModel|Name": {MaxLength: 5}},
+			value:          "abcdef",
+			wantExecCalled: 1,
+		},
 	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
 
-	runner := &fakeRunner{}
-	s := &Session{dialect: persistent.MySQLDialect, runner: runner}
-	s.SetValidationEnabled(false)
-	ctx := WithSession(context.Background(), s)
+			po := POOf[poValidateModel](poValidateSch.Name)
+			s.Require().NoError(po.Set(poValidateSch.Name, tt.value))
 
-	if _, err := SaveContext(ctx, po); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if runner.execCalledCount != 1 {
-		t.Fatalf("expected exactly one SQL sent, execCalledCount = %d", runner.execCalledCount)
+			runner := &fakeRunner{}
+			sess := &Session{dialect: persistent.MySQLDialect, runner: runner}
+			sess.SetValidationEnabled(false)
+			ctx := WithSession(context.Background(), sess)
+
+			_, err := SaveContext(ctx, po)
+			s.Require().NoError(err)
+			s.Assert().Equal(tt.wantExecCalled, runner.execCalledCount)
+		})
 	}
 }

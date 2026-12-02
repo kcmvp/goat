@@ -1,14 +1,12 @@
 package record
 
 import (
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"sort"
 	"time"
 
-	adapterpkg "github.com/kcmvp/goat/internal/adapter"
 	"github.com/samber/mo"
 
 	"github.com/kcmvp/goat/utils"
@@ -732,77 +730,17 @@ func (r *ValueRecord) setRaw(k string, v any) {
 	r.values[k] = v
 }
 
-func NewFromRows(r adapterpkg.Row, specs []ColSpec) ([]*ValueRecord, error) {
-	if r == nil {
-		return nil, fmt.Errorf("record: adapter.Row is nil")
+// FromValues builds a value-only record from a JSON-keyed map. It carries no
+// column metadata (no Column/Type), which is enough for consumers that only read
+// values by key (e.g. sqlx.POFromRecord). It is the materialization target for
+// web.ValueObject.ToRecord.
+func FromValues(values map[string]any) *ValueRecord {
+	r := &ValueRecord{
+		fields: make(map[string]FieldSpec, len(values)),
+		values: make(map[string]any, len(values)),
 	}
-	if !adapterpkg.IsWrapped(r) {
-		return nil, fmt.Errorf("record: adapter.Row is not a valid wrapped row (must come from adapter.Wrap)")
+	for k, v := range values {
+		r.setRaw(k, v)
 	}
-	defer r.Close()
-	columnTypes, err := r.ColumnTypes()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]*ValueRecord, 0)
-	for r.Next() {
-		dests := make([]any, len(specs))
-		scanArgs := make([]any, len(specs))
-		for i, spec := range specs {
-			wantTyp := spec.Type()
-			var t reflect.Type
-			if i < len(columnTypes) && columnTypes[i] != nil {
-				t = columnTypes[i].ScanType()
-			}
-			if t == nil {
-				t = wantTyp
-			}
-			if t.Kind() == reflect.Ptr {
-				t = t.Elem()
-			}
-			ptr := reflect.New(t).Interface()
-			scanArgs[i] = ptr
-			dests[i] = ptr
-		}
-		if err := r.Scan(dests...); err != nil {
-			return nil, err
-		}
-		vr := New()
-		for i, spec := range specs {
-			rv := reflect.ValueOf(scanArgs[i]).Elem()
-			if rv.Kind() == reflect.Ptr {
-				if rv.IsNil() {
-					vr.Append(spec.Name(), spec.Name(), spec.Column(), spec.Type(), nil)
-					continue
-				}
-				rv = rv.Elem()
-			}
-			vr.Append(spec.Name(), spec.Name(), spec.Column(), spec.Type(), rv.Interface())
-		}
-		vr.SortKeys()
-		out = append(out, vr)
-	}
-	if err := r.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func NewFromRow(r adapterpkg.Row, specs []ColSpec) (*ValueRecord, error) {
-	recs, err := NewFromRows(r, specs)
-	if err != nil {
-		return nil, err
-	}
-	if len(recs) == 0 {
-		return nil, sql.ErrNoRows
-	}
-	return recs[0], nil
-}
-
-func AsRecord(r adapterpkg.Row, specs []ColSpec) (*ValueRecord, error) {
-	return NewFromRow(r, specs)
-}
-
-func AsRecords(r adapterpkg.Row, specs []ColSpec) ([]*ValueRecord, error) {
-	return NewFromRows(r, specs)
+	return r
 }

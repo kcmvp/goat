@@ -1,16 +1,15 @@
 // Package e2e holds an end-to-end usage sample that chains the web request-validation
 // pipeline into the sqlx persistence layer without a real database or HTTP server.
 //
-// The chain exercised here is: ValidateRequest -> POFromValueObject -> Save (with the
-// automatic PO.Validate hook). A stub database/sql driver records the SQL that would
-// have been sent so the test can assert the whole chain actually ran.
+// The chain exercised here is: ValidateRequest -> ValueObject.ToRecord -> POFromRecord
+// -> Save (with the automatic PO.Validate hook). A stub database/sql driver records the
+// SQL that would have been sent so the test can assert the whole chain actually ran.
 package e2e
 
 import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -18,11 +17,11 @@ import (
 	"testing"
 
 	"github.com/kcmvp/goat/dsl"
-	"github.com/kcmvp/goat/internal/bridge"
 	"github.com/kcmvp/goat/sqlx"
 	"github.com/kcmvp/goat/testdata/models"
 	"github.com/kcmvp/goat/validator"
 	"github.com/kcmvp/goat/web"
+	"github.com/stretchr/testify/suite"
 )
 
 // ---- stub database/sql driver -------------------------------------------------
@@ -89,51 +88,61 @@ type stubTx struct{}
 func (stubTx) Commit() error   { return nil }
 func (stubTx) Rollback() error { return nil }
 
+type E2ESuite struct {
+	suite.Suite
+}
+
+func TestE2ESuite(t *testing.T) {
+	suite.Run(t, new(E2ESuite))
+}
+
 // ---- e2e happy path -----------------------------------------------------------
 
-func TestEndToEnd_ValidateRequestToSave(t *testing.T) {
-	validator.SetGlobalConstraintProvider(validator.MapConstraintProvider{
-		"Order|ID":         {Required: true},
-		"Order|CustomerID": {Required: true, MaxLength: 10},
-		"Order|Status":     {Required: true},
-		"Order|IsPaid":     {Required: true},
-		"Order|CreatedAt":  {Required: true},
-	})
-	t.Cleanup(func() { validator.SetGlobalConstraintProvider(nil) })
-
-	body := `{"id":"ORD-1","customer_id":"C-1","status":1,"is_paid":true,"created_at":"2026-01-02T15:04:05Z"}`
-
-	vo, err := web.ValidateRequest[models.Order](body, nil)
-	if err != nil {
-		t.Fatalf("ValidateRequest: unexpected error: %v", err)
+func (s *E2ESuite) TestEndToEndValidateRequestToSave() {
+	tests := []struct {
+		name       string
+		body       string
+		wantPrefix string
+	}{
+		{
+			name:       "validate request to save",
+			body:       `{"id":"ORD-1","customer_id":"C-1","status":1,"is_paid":true,"created_at":"2026-01-02T15:04:05Z"}`,
+			wantPrefix: "INSERT INTO orders ",
+		},
 	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			validator.SetGlobalConstraintProvider(validator.MapConstraintProvider{
+				"Order|ID":         {Required: true},
+				"Order|CustomerID": {Required: true, MaxLength: 10},
+				"Order|Status":     {Required: true},
+				"Order|IsPaid":     {Required: true},
+				"Order|CreatedAt":  {Required: true},
+			})
+			s.T().Cleanup(func() { validator.SetGlobalConstraintProvider(nil) })
 
-	attrs, ok := dsl.AttrsOf[models.Order]()
-	if !ok || len(attrs) == 0 {
-		t.Fatalf("no registered attributes for models.Order")
-	}
+			vo, err := web.ValidateRequest[models.Order](tt.body, nil)
+			s.Require().NoError(err)
 
-	po, err := bridge.POFromValueObject[models.Order](vo, attrs...)
-	if err != nil {
-		t.Fatalf("POFromValueObject: unexpected error: %v", err)
-	}
+			attrs, ok := dsl.AttrsOf[models.Order]()
+			s.Require().True(ok, "no registered attributes for models.Order")
+			s.Require().NotEmpty(attrs, "no registered attributes for models.Order")
 
-	db, err := sqlx.Open(stubDriverName, "")
-	if err != nil {
-		t.Fatalf("sqlx.Open: unexpected error: %v", err)
-	}
-	ctx := sqlx.WithSession(context.Background(), db.Session())
+			po, err := sqlx.POFromRecord[models.Order](vo.ToRecord(), attrs...)
+			s.Require().NoError(err)
 
-	stub.reset()
-	if _, err := sqlx.SaveContext(ctx, po); err != nil {
-		t.Fatalf("SaveContext: unexpected error: %v", err)
-	}
+			db, err := sqlx.Open(stubDriverName, "")
+			s.Require().NoError(err)
+			ctx := sqlx.WithSession(context.Background(), db.Session())
 
-	if stub.count() != 1 {
-		t.Fatalf("expected exactly one SQL sent, got %d", stub.count())
-	}
-	if q := stub.query(); !strings.HasPrefix(q, "INSERT INTO orders ") {
-		t.Fatalf("unexpected SQL: %s", q)
+			stub.reset()
+			_, err = sqlx.SaveContext(ctx, po)
+			s.Require().NoError(err)
+
+			s.Require().Equal(1, stub.count(), "expected exactly one SQL sent")
+			q := stub.query()
+			s.Assert().True(strings.HasPrefix(q, tt.wantPrefix), "unexpected SQL: %s", q)
+		})
 	}
 }
 
@@ -153,21 +162,31 @@ var signupSch = struct {
 	Email: dsl.Of[signup]("Email", "email", reflect.TypeOf("")),
 }
 
-func TestEndToEnd_InvalidEmailReturnsValidationError(t *testing.T) {
-	vo, err := web.ValidateRequest[signup](
-		`{"email":"not-an-email"}`,
-		nil,
-		web.WithValidatorsOf[string](signupSch.Email, validator.Email()),
-	)
-	if err == nil {
-		t.Fatalf("expected a validation error, got ValueObject %#v", vo)
+func (s *E2ESuite) TestEndToEndInvalidEmailReturnsValidationError() {
+	tests := []struct {
+		name      string
+		body      string
+		wantField string
+	}{
+		{
+			name:      "invalid email returns validation error",
+			body:      `{"email":"not-an-email"}`,
+			wantField: "email",
+		},
 	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			vo, err := web.ValidateRequest[signup](
+				tt.body,
+				nil,
+				web.WithValidators[signup, string](signupSch.Email, validator.Email()),
+			)
+			s.Require().Error(err, "expected a validation error, got ValueObject %#v", vo)
 
-	var ve *web.ValidationError
-	if !errors.As(err, &ve) {
-		t.Fatalf("expected *web.ValidationError, got %T: %v", err, err)
-	}
-	if _, ok := ve.Fields["email"]; !ok {
-		t.Fatalf("expected an error under field %q, got %v", "email", ve.Fields)
+			var ve *web.ValidationError
+			s.Require().ErrorAs(err, &ve)
+			_, ok := ve.Fields[tt.wantField]
+			s.Assert().True(ok, "expected an error under field %q, got %v", tt.wantField, ve.Fields)
+		})
 	}
 }

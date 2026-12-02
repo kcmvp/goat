@@ -1,34 +1,54 @@
 package utils
 
-import "testing"
+import (
+	"testing"
 
-func TestJSONKey_AbbreviationSnakeCase(t *testing.T) {
-	cases := []struct {
-		in, want string
+	"github.com/stretchr/testify/suite"
+)
+
+type JSONKeySuite struct {
+	suite.Suite
+}
+
+func TestJSONKeySuite(t *testing.T) {
+	suite.Run(t, new(JSONKeySuite))
+}
+
+func (s *JSONKeySuite) TestJSONKeyAbbreviationSnakeCase() {
+	tests := []struct {
+		name string
+		in   string
+		want string
 	}{
-		{"CustomerID", "customer_id"},
-		{"HTTPClientIP", "http_client_ip"},
-		{"SKUCode", "sku_code"},
-		{"UserUUIDHex", "user_uuid_hex"},
-		{"HTTPStatusCode", "http_status_code"},
-		{"OrderItemID", "order_item_id"},
-		{"APITokenV2", "api_token_v2"},
-		{"Status", "status"},
-		{"CustomerName", "customer_name"},
+		{name: "CustomerID", in: "CustomerID", want: "customer_id"},
+		{name: "HTTPClientIP", in: "HTTPClientIP", want: "http_client_ip"},
+		{name: "SKUCode", in: "SKUCode", want: "sku_code"},
+		{name: "UserUUIDHex", in: "UserUUIDHex", want: "user_uuid_hex"},
+		{name: "HTTPStatusCode", in: "HTTPStatusCode", want: "http_status_code"},
+		{name: "OrderItemID", in: "OrderItemID", want: "order_item_id"},
+		{name: "APITokenV2", in: "APITokenV2", want: "api_token_v2"},
+		{name: "Status", in: "Status", want: "status"},
+		{name: "CustomerName", in: "CustomerName", want: "customer_name"},
 	}
-	for _, c := range cases {
-		got := JSONKey(c.in)
-		if got != c.want {
-			t.Errorf("JSONKey(%q) = %q, want %q", c.in, got, c.want)
-		}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Assert().Equal(tt.want, JSONKey(tt.in))
+		})
 	}
 }
 
-func TestJSONKey_EmptyTrim(t *testing.T) {
-	if JSONKey("") != "" {
-		t.Errorf("JSONKey(empty) must be empty")
+func (s *JSONKeySuite) TestJSONKeyEmptyTrim() {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty", in: "", want: ""},
+		{name: "whitespace trimmed", in: "   CustomerID   ", want: "customer_id"},
 	}
-	if JSONKey("   CustomerID   ") != "customer_id" {
-		t.Errorf("JSONKey whitespace must be trimmed before snake")
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Assert().Equal(tt.want, JSONKey(tt.in))
+		})
 	}
 }

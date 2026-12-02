@@ -101,7 +101,7 @@ func MergeValidators(field string, groups ...[]Erased) []Erased {
 			if _, dup := seen[v.Name]; dup {
 				panic(fmt.Sprintf(
 					"Fail-Fast: duplicate validator name %s on field %s; "+
-						"请调用 WithoutAllValidators() 全抹除后再重新逐个显式指定全部验证器",
+						"call WithoutAllValidators() to clear them all, then re-specify every validator explicitly",
 					v.Name, field))
 			}
 			seen[v.Name] = struct{}{}

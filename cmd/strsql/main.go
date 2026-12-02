@@ -28,7 +28,7 @@ and generate strsql_gen.go containing type-safe Attribute/Ref mappings.
 Tag contract (fixed, not configurable):
   db:"column_name"       Column name (snake_case)
   ddl:"pk,unique,varchar(32),decimal(10,2),json,blob,nullable,index"
-  comment:"中文或英文注释"`,
+  comment:"a free-text column comment"`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		dir := "."

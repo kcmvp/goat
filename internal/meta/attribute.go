@@ -35,8 +35,8 @@ type Mapping[T entity.Entity] interface {
 // Layers that hold fields of mixed entity types (such as web) depend on this
 // interface rather than on a concrete Attribute[T]. It is intentionally not
 // parameterized: Go cannot infer a type parameter declared as a parameterized
-// interface from a concrete generic value, which would break call sites such as
-// web.OptionalAttr(OrderSch.ID).
+// interface from a concrete generic value, so call sites such as
+// web.Optional[Order](OrderSch.ID) must spell out T explicitly.
 type Field interface {
 	// Name returns the logical field name used by generated code.
 	Name() string
