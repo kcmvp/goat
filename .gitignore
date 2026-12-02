@@ -37,3 +37,6 @@ go.work.sum
 Thumbs.db
 desktop.ini
 
+# Trae local workspace (specs, logs, memories)
+.trae/*
+

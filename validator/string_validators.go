@@ -100,7 +100,7 @@ func (v *uuidValidator) Validate(str string) error {
 	}
 	if len(s) == 32 {
 		for _, r := range s {
-			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
 				return ErrNotValidUUID
 			}
 		}

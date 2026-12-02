@@ -94,7 +94,8 @@ Binding (VO -> PO) must be explicit and allowlist-driven.
 That means the boundary works as follows:
 
 - `web` accepts JSON keys such as `id` and `customer_id`
-- the internal web→SQL glue (`internal/bridge`) maps those JSON keys back to DSL logical names
+- `web.ValueObject.ToRecord()` hands those values to the SQL layer as a neutral `record.ValueRecord`
+- `sqlx.POFromRecord()` maps each record entry back to a DSL attribute (probing `Name()` then `Column()`)
 - `sqlx.POFromMap()` only consumes DSL logical names (`Mapping.Name()`), not raw JSON keys
 
 This keeps persistence logic independent from HTTP / JSON conventions.

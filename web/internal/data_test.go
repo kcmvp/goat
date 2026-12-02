@@ -1,70 +1,126 @@
 package internal
 
 import (
-	"reflect"
 	"testing"
+
+	"github.com/stretchr/testify/suite"
 )
 
-func TestData_PutGetRoundTrip(t *testing.T) {
-	d := New()
-	d.Put("a.b.c", 42)
+type DataSuite struct {
+	suite.Suite
+}
 
-	got, ok := d.Get("a.b.c")
-	if !ok {
-		t.Fatalf("Get(a.b.c) not found")
-	}
-	if got != 42 {
-		t.Fatalf("Get(a.b.c) = %v, want 42", got)
-	}
+func TestDataSuite(t *testing.T) {
+	suite.Run(t, new(DataSuite))
+}
 
-	if _, ok := d.Get("a.b.missing"); ok {
-		t.Fatalf("Get(a.b.missing) = found, want missing")
+func (s *DataSuite) TestPutGetRoundTrip() {
+	tests := []struct {
+		name    string
+		putKey  string
+		putVal  any
+		getKey  string
+		wantVal any
+		wantOK  bool
+	}{
+		{
+			name:    "stored value is returned at the same path",
+			putKey:  "a.b.c",
+			putVal:  42,
+			getKey:  "a.b.c",
+			wantVal: 42,
+			wantOK:  true,
+		},
+		{
+			name:    "missing leaf is not found",
+			putKey:  "a.b.c",
+			putVal:  42,
+			getKey:  "a.b.missing",
+			wantVal: nil,
+			wantOK:  false,
+		},
+		{
+			name:    "descending past a scalar is not found",
+			putKey:  "a.b.c",
+			putVal:  42,
+			getKey:  "a.b.c.d",
+			wantVal: nil,
+			wantOK:  false,
+		},
 	}
-	if _, ok := d.Get("a.b.c.d"); ok {
-		t.Fatalf("Get(a.b.c.d) = found, want missing")
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			d := New()
+			d.Put(tt.putKey, tt.putVal)
+
+			got, ok := d.Get(tt.getKey)
+			s.Require().Equal(tt.wantOK, ok)
+			if tt.wantOK {
+				s.Require().Equal(tt.wantVal, got)
+			}
+		})
 	}
 }
 
-func TestData_PutArrayIndex(t *testing.T) {
-	d := New()
-	d.Put("items.0.id", 1)
-	d.Put("items.1.id", 2)
+func (s *DataSuite) TestPutArrayIndex() {
+	tests := []struct {
+		name   string
+		key    string
+		want   any
+		wantOK bool
+	}{
+		{
+			name:   "array indices build a slice of objects",
+			key:    "items",
+			want:   []any{map[string]any{"id": 1}, map[string]any{"id": 2}},
+			wantOK: true,
+		},
+		{
+			name:   "indexed element is retrievable",
+			key:    "items.1.id",
+			want:   2,
+			wantOK: true,
+		},
+		{
+			name:   "out-of-range index is missing",
+			key:    "items.2.id",
+			want:   nil,
+			wantOK: false,
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			d := New()
+			d.Put("items.0.id", 1)
+			d.Put("items.1.id", 2)
 
-	got, ok := d.Get("items")
-	if !ok {
-		t.Fatalf("Get(items) not found")
-	}
-	slice, ok := got.([]any)
-	if !ok {
-		t.Fatalf("Get(items) type = %T, want []any", got)
-	}
-	if len(slice) != 2 {
-		t.Fatalf("len(items) = %d, want 2", len(slice))
-	}
-	want := []any{
-		map[string]any{"id": 1},
-		map[string]any{"id": 2},
-	}
-	if !reflect.DeepEqual(slice, want) {
-		t.Fatalf("items = %#v, want %#v", slice, want)
-	}
-
-	if v, ok := d.Get("items.1.id"); !ok || v != 2 {
-		t.Fatalf("Get(items.1.id) = (%v, %v), want (2, true)", v, ok)
-	}
-	if _, ok := d.Get("items.2.id"); ok {
-		t.Fatalf("Get(items.2.id) = found, want missing")
+			got, ok := d.Get(tt.key)
+			s.Require().Equal(tt.wantOK, ok)
+			if tt.wantOK {
+				s.Require().Equal(tt.want, got)
+			}
+		})
 	}
 }
 
-func TestData_FieldsSorted(t *testing.T) {
-	d := New()
-	d.Put("items.1.id", 2)
-	d.Put("a.b.c", "x")
-	d.Put("items.0.id", 1)
+func (s *DataSuite) TestFieldsSorted() {
+	tests := []struct {
+		name string
+		want []string
+	}{
+		{
+			name: "fields are returned in sorted order",
+			want: []string{"a.b.c", "items.0.id", "items.1.id"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			d := New()
+			d.Put("items.1.id", 2)
+			d.Put("a.b.c", "x")
+			d.Put("items.0.id", 1)
 
-	want := []string{"a.b.c", "items.0.id", "items.1.id"}
-	if got := d.Fields(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Fields() = %v, want %v", got, want)
+			s.Require().Equal(tt.want, d.Fields())
+		})
 	}
 }

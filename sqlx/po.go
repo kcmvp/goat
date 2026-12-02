@@ -114,6 +114,77 @@ func (po *PO[T]) Table() string {
 	return model.TableName()
 }
 
+// POFromRecord converts a value-only record (typically produced by web.ValueObject.ToRecord)
+// into a PO ready for Save. It is the lenient write-path counterpart of POFromRow: for each
+// attribute it probes the record by Name() then Column(), skipping attributes the record does
+// not carry (so DB defaults apply). A type mismatch returns an error rather than panicking.
+//
+// With no explicit attrs it uses every attribute registered for T.
+func POFromRecord[T entity.Entity](rec *record.ValueRecord, attrs ...dsl.Attribute[T]) (*PO[T], error) {
+	if rec == nil {
+		return nil, fmt.Errorf("sqlx: record must not be nil")
+	}
+	if len(attrs) == 0 {
+		registered, ok := dsl.AttrsOf[T]()
+		if !ok || len(registered) == 0 {
+			return nil, fmt.Errorf("sqlx: no registered attributes for %T", *new(T))
+		}
+		attrs = registered
+	}
+
+	po := POOf[T](attrs...)
+	for _, attr := range attrs {
+		m := attr()
+		v, ok := rec.Any(m.Name())
+		if !ok {
+			v, ok = rec.Any(m.Column())
+		}
+		if !ok {
+			continue
+		}
+		if err := po.Set(attr, v); err != nil {
+			return nil, err
+		}
+	}
+	return po, nil
+}
+
+// AssignmentsFromRecord builds the SET clause of an UPDATE from the attributes present in rec.
+// Attributes the record does not carry are skipped. The caller still supplies the WHERE clause
+// (an object can only drive the SET side), e.g.:
+//
+//	as, err := sqlx.AssignmentsFromRecord[models.Order](rec, attrs...)
+//	b := dsl.Update[models.Order]().Set(as...).Where(dsl.Eq(models.OrderSch.ID, id))
+//	_, err = sqlx.ExecContext(ctx, b)
+//
+// With no explicit attrs it uses every attribute registered for T.
+func AssignmentsFromRecord[T entity.Entity](rec *record.ValueRecord, attrs ...dsl.Attribute[T]) ([]dsl.Assignment[T], error) {
+	if rec == nil {
+		return nil, fmt.Errorf("sqlx: record must not be nil")
+	}
+	if len(attrs) == 0 {
+		registered, ok := dsl.AttrsOf[T]()
+		if !ok || len(registered) == 0 {
+			return nil, fmt.Errorf("sqlx: no registered attributes for %T", *new(T))
+		}
+		attrs = registered
+	}
+
+	out := make([]dsl.Assignment[T], 0, len(attrs))
+	for _, attr := range attrs {
+		m := attr()
+		v, ok := rec.Any(m.Name())
+		if !ok {
+			v, ok = rec.Any(m.Column())
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, dsl.Set[T](attr, v))
+	}
+	return out, nil
+}
+
 func (po *PO[T]) Set(attr dsl.Attribute[T], val any) error {
 	if po == nil {
 		return fmt.Errorf("sqlx: PO is nil")

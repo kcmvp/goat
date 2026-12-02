@@ -390,7 +390,7 @@ func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ [
 		_ = rows.Close()
 		return nil, err
 	}
-	return record.NewFromRows(adapterpkg.Wrap(rows), specs)
+	return recordsFromRow(adapterpkg.Wrap(rows), specs)
 }
 
 func queryRowContext(ctx context.Context, session *Session, b dsl.Builder) (*record.ValueRecord, error) {
@@ -407,7 +407,78 @@ func queryRowContext(ctx context.Context, session *Session, b dsl.Builder) (*rec
 		_ = rows.Close()
 		return nil, err
 	}
-	return record.NewFromRow(adapterpkg.Wrap(rows), specs)
+	return recordFromRow(adapterpkg.Wrap(rows), specs)
+}
+
+// recordsFromRow scans every row of r into a value-only record. It lives here
+// (rather than in record) so the record package stays free of database/sql and
+// internal/adapter.
+func recordsFromRow(r adapterpkg.Row, specs []record.ColSpec) ([]*record.ValueRecord, error) {
+	if r == nil {
+		return nil, fmt.Errorf("sqlx: adapter.Row is nil")
+	}
+	if !adapterpkg.IsWrapped(r) {
+		return nil, fmt.Errorf("sqlx: adapter.Row is not a valid wrapped row (must come from adapter.Wrap)")
+	}
+	defer func() { _ = r.Close() }()
+	columnTypes, err := r.ColumnTypes()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*record.ValueRecord, 0)
+	for r.Next() {
+		dests := make([]any, len(specs))
+		scanArgs := make([]any, len(specs))
+		for i, spec := range specs {
+			wantTyp := spec.Type()
+			var t reflect.Type
+			if i < len(columnTypes) && columnTypes[i] != nil {
+				t = columnTypes[i].ScanType()
+			}
+			if t == nil {
+				t = wantTyp
+			}
+			if t.Kind() == reflect.Pointer {
+				t = t.Elem()
+			}
+			ptr := reflect.New(t).Interface()
+			scanArgs[i] = ptr
+			dests[i] = ptr
+		}
+		if err := r.Scan(dests...); err != nil {
+			return nil, err
+		}
+		vr := record.New()
+		for i, spec := range specs {
+			rv := reflect.ValueOf(scanArgs[i]).Elem()
+			if rv.Kind() == reflect.Pointer {
+				if rv.IsNil() {
+					vr.Append(spec.Name(), spec.Name(), spec.Column(), spec.Type(), nil)
+					continue
+				}
+				rv = rv.Elem()
+			}
+			vr.Append(spec.Name(), spec.Name(), spec.Column(), spec.Type(), rv.Interface())
+		}
+		vr.SortKeys()
+		out = append(out, vr)
+	}
+	if err := r.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// recordFromRow scans a single row, returning sql.ErrNoRows when the result set is empty.
+func recordFromRow(r adapterpkg.Row, specs []record.ColSpec) (*record.ValueRecord, error) {
+	recs, err := recordsFromRow(r, specs)
+	if err != nil {
+		return nil, err
+	}
+	if len(recs) == 0 {
+		return nil, sql.ErrNoRows
+	}
+	return recs[0], nil
 }
 
 func toColSpecs(cols []dsl.SelectCol) ([]record.ColSpec, error) {
@@ -577,44 +648,4 @@ func rewritePostgresPlaceholders(query string) string {
 	}
 
 	return b.String()
-}
-
-func scanValues(rows *sql.Rows, selectedCols []dsl.SelectCol) ([]any, error) {
-	dbCols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	if len(dbCols) != len(selectedCols) {
-		return nil, fmt.Errorf("sqlx: selected columns metadata length %d does not match db columns length %d", len(selectedCols), len(dbCols))
-	}
-	scanTargets := makeScanTargets(selectedCols)
-	if err := rows.Scan(scanTargets...); err != nil {
-		return nil, err
-	}
-	return derefScanTargets(scanTargets), nil
-}
-
-func makeScanTargets(cols []dsl.SelectCol) []any {
-	targets := make([]any, len(cols))
-	for i, col := range cols {
-		if typ, ok := dsl.ResultType(col); ok {
-			targets[i] = reflect.New(typ).Interface()
-			continue
-		}
-		var v any
-		targets[i] = &v
-	}
-	return targets
-}
-
-func derefScanTargets(targets []any) []any {
-	vals := make([]any, len(targets))
-	for i, target := range targets {
-		v := reflect.ValueOf(target)
-		if v.Kind() != reflect.Pointer {
-			panic(fmt.Sprintf("Fail-Fast: unexpected scan target type %T", target))
-		}
-		vals[i] = v.Elem().Interface()
-	}
-	return vals
 }

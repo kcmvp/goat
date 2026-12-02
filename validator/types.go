@@ -23,10 +23,10 @@ type Validator[T any] interface {
 type ValidateFunc[T any] func(v T) error
 
 var (
-	ErrIntegerOverflow   = errors.New("integer overflow")
-	ErrTypeMismatch      = errors.New("type mismatch")
-	ErrRequired          = errors.New("is required but not found")
-	ErrDecimalPrecision  = errors.New("decimal precision or scale mismatch")
+	ErrIntegerOverflow  = errors.New("integer overflow")
+	ErrTypeMismatch     = errors.New("type mismatch")
+	ErrRequired         = errors.New("is required but not found")
+	ErrDecimalPrecision = errors.New("decimal precision or scale mismatch")
 
 	ErrLengthMin = errors.New("length must be at least")
 	ErrLengthMax = errors.New("length must be at most")

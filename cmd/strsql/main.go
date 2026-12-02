@@ -28,7 +28,7 @@ and generate strsql_gen.go containing type-safe Attribute/Ref mappings.
 Tag contract (fixed, not configurable):
   db:"column_name"       Column name (snake_case)
   ddl:"pk,unique,varchar(32),decimal(10,2),json,blob,nullable,index"
-  comment:"中文或英文注释"`,
+  comment:"a free-text column comment"`,
 	Args: cobra.MaximumNArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		dir := "."
@@ -108,7 +108,7 @@ business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres
 			sb.WriteString(sql)
 			sb.WriteString("\n\n-- ============================================================\n")
 			sb.WriteString("-- SSOT 2: Business Extra DDL (User-maintained, DO NOT EDIT by tool)\n")
-			sb.WriteString(fmt.Sprintf("-- Source: %s\n", extraSQL))
+			fmt.Fprintf(&sb, "-- Source: %s\n", extraSQL)
 			sb.WriteString("-- ============================================================\n")
 			sb.WriteString(strings.TrimRight(string(data), "\n"))
 			sb.WriteString("\n")

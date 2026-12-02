@@ -6,7 +6,17 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/suite"
 )
+
+type GeneratorSuite struct {
+	suite.Suite
+}
+
+func TestGeneratorSuite(t *testing.T) {
+	suite.Run(t, new(GeneratorSuite))
+}
 
 func projectRootForTest(t *testing.T) string {
 	t.Helper()
@@ -25,8 +35,8 @@ func projectRootForTest(t *testing.T) string {
 	return ""
 }
 
-func TestGenerateSchemaUsesSharedEntityTypeCache(t *testing.T) {
-	dir := t.TempDir()
+func (s *GeneratorSuite) TestGenerateSchemaUsesSharedEntityTypeCache() {
+	dir := s.T().TempDir()
 
 	err := GenerateSchema(dir, "models", []ModelInfo{
 		{
@@ -37,85 +47,101 @@ func TestGenerateSchemaUsesSharedEntityTypeCache(t *testing.T) {
 			},
 		},
 	})
-	if err != nil {
-		t.Fatalf("GenerateSchema() error = %v", err)
-	}
+	s.Require().NoError(err)
 
 	got, err := os.ReadFile(filepath.Join(dir, "strsql_gen.go"))
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
-	}
+	s.Require().NoError(err)
 
 	content := string(got)
-	if strings.Count(content, "reflect.TypeOf(*new(Product))") > 1 {
-		t.Fatalf("generated code still repeats Product reflect.Type lookup:\n%s", content)
+	tests := []struct {
+		name       string
+		contains   []string
+		absent     []string
+		maxReflect int
+	}{
+		{
+			name: "generated Product schema uses shared type cache and name-based lookup",
+			contains: []string{
+				`var _ProductType = typeOf[Product]()`,
+				`fieldType(_ProductType, "ID")`,
+				`fieldType(_ProductType, "Price")`,
+			},
+			absent:     []string{`.Field(`},
+			maxReflect: 1,
+		},
 	}
-	if !strings.Contains(content, `var _ProductType = typeOf[Product]()`) {
-		t.Fatalf("generated code missing shared Product type cache:\n%s", content)
-	}
-	if strings.Contains(content, `.Field(`) {
-		t.Fatalf("generated code still uses index-based field lookup:\n%s", content)
-	}
-	if !strings.Contains(content, `fieldType(_ProductType, "ID")`) {
-		t.Fatalf("generated code missing name-based field type lookup for Product.ID:\n%s", content)
-	}
-	if !strings.Contains(content, `fieldType(_ProductType, "Price")`) {
-		t.Fatalf("generated code missing name-based field type lookup for Product.Price:\n%s", content)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Assert().LessOrEqual(strings.Count(content, "reflect.TypeOf(*new(Product))"), tt.maxReflect,
+				"generated code still repeats Product reflect.Type lookup:\n%s", content)
+			for _, needle := range tt.contains {
+				s.Assert().Contains(content, needle, "generated code missing expected fragment:\n%s", content)
+			}
+			for _, needle := range tt.absent {
+				s.Assert().NotContains(content, needle, "generated code still uses index-based field lookup:\n%s", content)
+			}
+		})
 	}
 }
 
-func TestGenerateSchema_WithDDLDefaults(t *testing.T) {
-	root := projectRootForTest(t)
+func (s *GeneratorSuite) TestGenerateSchemaWithDDLDefaults() {
+	root := projectRootForTest(s.T())
 	modelsDir := filepath.Join(root, "testdata", "models")
 	models, pkgName, err := ParseModels(modelsDir)
-	if err != nil {
-		t.Fatalf("ParseModels(%s) error = %v", modelsDir, err)
-	}
-	if len(models) != 3 {
-		t.Fatalf("ParseModels returned %d models, want 3 (Product/Order/OrderItem)", len(models))
-	}
+	s.Require().NoError(err, "ParseModels(%s)", modelsDir)
+	s.Require().Len(models, 3, "ParseModels must return Product/Order/OrderItem")
 
-	dir := t.TempDir()
-	if err := GenerateSchema(dir, pkgName, models); err != nil {
-		t.Fatalf("GenerateSchema() error = %v", err)
-	}
+	dir := s.T().TempDir()
+	s.Require().NoError(GenerateSchema(dir, pkgName, models))
 	got, err := os.ReadFile(filepath.Join(dir, "strsql_gen.go"))
-	if err != nil {
-		t.Fatalf("ReadFile strsql_gen.go error = %v", err)
-	}
-	content := string(got)
+	s.Require().NoError(err, "ReadFile strsql_gen.go")
 
-	assertContainsAll(t, content,
-		`var _strsqlGenValidatorSentinel = validator.FieldConstraints{}`,
-		`dsl.RegisterAttributeMeta[Product](`,
-		`dsl.RegisterAttributeMeta[Order](`,
-		`dsl.RegisterAttributeMeta[OrderItem](`,
-		`_strsqlGenProvider["Product|Name"] = validator.FieldConstraints{Required: true}`,
-		`_strsqlGenProvider["Order|CustomerID"] = validator.FieldConstraints{Required: true}`,
-		`_strsqlGenProvider["OrderItem|Quantity"] = validator.FieldConstraints{Required: true}`,
-		`validator.SetGlobalConstraintProvider(_strsqlGenProvider)`,
-	)
-
-	totalRequired := strings.Count(content, `Required: true`)
-	if totalRequired != 14 {
-		t.Fatalf("Expected 14 Required:true entries (Product=4, Order=5, OrderItem=5), got %d", totalRequired)
+	tests := []struct {
+		name               string
+		contains           []string
+		wantRequired       int
+		wantRegisterMeta   int
+		wantPrimaryKeyMeta int
+		absent             []string
+	}{
+		{
+			name: "registers L1 constraints without cyclic goat imports",
+			contains: []string{
+				`var _strsqlGenValidatorSentinel = validator.FieldConstraints{}`,
+				`dsl.RegisterAttributeMeta[Product](`,
+				`dsl.RegisterAttributeMeta[Order](`,
+				`dsl.RegisterAttributeMeta[OrderItem](`,
+				`_strsqlGenProvider["Product|Name"] = validator.FieldConstraints{Required: true}`,
+				`_strsqlGenProvider["Order|CustomerID"] = validator.FieldConstraints{Required: true}`,
+				`_strsqlGenProvider["OrderItem|Quantity"] = validator.FieldConstraints{Required: true}`,
+				`validator.SetGlobalConstraintProvider(_strsqlGenProvider)`,
+			},
+			wantRequired:       14,
+			wantRegisterMeta:   3,
+			wantPrimaryKeyMeta: 3,
+			absent: []string{
+				`"github.com/kcmvp/goat/sqlx"`,
+				`"github.com/kcmvp/goat/web"`,
+				`"github.com/kcmvp/goat/entity"`,
+				`"github.com/kcmvp/goat/persistent"`,
+				`"github.com/kcmvp/goat/cmd`,
+			},
+		},
 	}
-
-	uniqueMeta := countOccurrences(content, `dsl.RegisterAttributeMeta[`)
-	if uniqueMeta != 3 {
-		t.Fatalf("Expected 3 RegisterAttributeMeta calls (1 PK per entity), got %d", uniqueMeta)
-	}
-	pkMetaCount := countOccurrences(content, `dsl.AttributeMeta{IsPrimaryKey: true}`)
-	if pkMetaCount != 3 {
-		t.Fatalf("Expected 3 AttributeMeta{IsPrimaryKey: true} literals, got %d", pkMetaCount)
-	}
-
-	// Guard against accidental generator → dsl/web/sqlx import (cyclic dep).
-	// Only validator/dsl should appear as imports from goat core packages.
-	for _, bad := range []string{`"github.com/kcmvp/goat/sqlx"`, `"github.com/kcmvp/goat/web"`, `"github.com/kcmvp/goat/entity"`, `"github.com/kcmvp/goat/persistent"`, `"github.com/kcmvp/goat/cmd`} {
-		if strings.Contains(content, bad) {
-			t.Fatalf("Generated code must NOT import %s (cyclic-depend risk)\n%s", bad, content)
-		}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			content := string(got)
+			assertContainsAll(s.T(), content, tt.contains...)
+			s.Assert().Equal(tt.wantRequired, strings.Count(content, `Required: true`),
+				"Expected 14 Required:true entries (Product=4, Order=5, OrderItem=5)")
+			s.Assert().Equal(tt.wantRegisterMeta, countOccurrences(content, `dsl.RegisterAttributeMeta[`),
+				"Expected 3 RegisterAttributeMeta calls (1 PK per entity)")
+			s.Assert().Equal(tt.wantPrimaryKeyMeta, countOccurrences(content, `dsl.AttributeMeta{IsPrimaryKey: true}`),
+				"Expected 3 AttributeMeta{IsPrimaryKey: true} literals")
+			for _, bad := range tt.absent {
+				s.Assert().NotContains(content, bad, "Generated code must NOT import %s (cyclic-depend risk)", bad)
+			}
+		})
 	}
 }
 

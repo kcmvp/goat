@@ -99,7 +99,7 @@ func ParseStringTo[T FieldType](s string) (T, error) {
 			}
 			return result, err
 		}
-		if u > ^uint64(0)>>((64 - strconv.IntSize)) {
+		if u > ^uint64(0)>>(64-strconv.IntSize) {
 			return result, &OverflowError{Type: "uint", Err: ErrIntegerOverflow}
 		}
 		return any(uint(u)).(T), nil

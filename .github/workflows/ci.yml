@@ -13,17 +13,16 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.27.0"
 
       - name: Check go mod
         run: |
-          go mod tidy
-          git diff --exit-code go.mod go.sum || (echo "go.mod or go.sum is not tidied" && exit 1)
+          go mod tidy -diff >/dev/null || (go mod tidy && git diff --exit-code go.mod go.sum) || (echo "go.mod or go.sum is not tidied" && exit 1)
 
   # Step 2: Run tests (depends on go-mod passing)
   test:
@@ -34,18 +33,18 @@ jobs:
     strategy:
       max-parallel: 1
       matrix:
-        go-version: ["1.25", "1.26"]
+        go-version: ["1.26.5", "1.27.0"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ matrix.go-version }}
 
       - name: Cache Go modules
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
@@ -64,7 +63,7 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          slug: kcmvp/strsql
+          slug: kcmvp/goat
 
   # Step 3: Build and lint (depends on test passing)
   build:
@@ -73,15 +72,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.27.0"
 
       - name: Cache Go modules
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cache/go-build
@@ -93,13 +92,44 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
+      - name: Architecture rule — web (non-test) must NOT import goat/dsl or goat/sqlx
+        run: |
+          set -euo pipefail
+
+          echo "--- (1) Direct source import audit: no goat/dsl or goat/sqlx in web/ (excluding *_test.go) ---"
+          DIRECT_FORBIDDEN=$(
+            ( grep -RIlsE '"github.com/kcmvp/goat/dsl"|"github.com/kcmvp/goat/sqlx"' web/ 2>/dev/null || true ) \
+              | grep -v '_test.go$' || true
+          )
+          if [ -n "$DIRECT_FORBIDDEN" ]; then
+            echo "ERROR: web/ non-test files directly import goat/dsl or goat/sqlx — forbidden (web must never generate SQL)."
+            echo "$DIRECT_FORBIDDEN"
+            exit 1
+          fi
+          echo "OK: no direct import of goat/dsl or goat/sqlx in web/ non-test files."
+
+          echo "--- (2) Transitive dep audit: ./web/... non-test graph must NOT pull dsl or sqlx ---"
+          DSL_DEPS=$(go list -f '{{join .Deps "\n"}}' ./web/... | { grep -E '^github\.com/kcmvp/goat/dsl($|/)' || true; })
+          if [ -n "$DSL_DEPS" ]; then
+            echo "ERROR: ./web/... transitively depends on goat/dsl — forbidden (SQL builder leaked into web layer)."
+            echo "$DSL_DEPS"
+            exit 1
+          fi
+          SQLX_DEPS=$(go list -f '{{join .Deps "\n"}}' ./web/... | { grep -E '^github\.com/kcmvp/goat/sqlx($|/)' || true; })
+          if [ -n "$SQLX_DEPS" ]; then
+            echo "ERROR: ./web/... transitively depends on goat/sqlx — forbidden (persistence leaked into web layer)."
+            echo "$SQLX_DEPS"
+            exit 1
+          fi
+          echo "OK: ./web/... non-test transitive deps free of goat/dsl and goat/sqlx."
+
       - name: Build
         run: go build -v ./...
 
       - name: Lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.12.2
+          version: v2.15.0
           args: --timeout=5m --output.text.path=stdout
 
       - name: Vet

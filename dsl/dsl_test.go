@@ -13,7 +13,7 @@ import (
 	"github.com/kcmvp/goat/persistent"
 	"github.com/kcmvp/goat/record"
 	"github.com/kcmvp/goat/testdata/models"
-	"github.com/samber/mo"
+	"github.com/stretchr/testify/suite"
 )
 
 func loadSQL(t *testing.T, name string) string {
@@ -30,16 +30,15 @@ func normSQL(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 }
 
-func mustResult[T any](t *testing.T, r mo.Result[T]) T {
-	t.Helper()
-	v, err := r.Get()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	return v
+type DSLSuite struct {
+	suite.Suite
 }
 
-func TestSelectBuilder(t *testing.T) {
+func TestDSLSuite(t *testing.T) {
+	suite.Run(t, new(DSLSuite))
+}
+
+func (s *DSLSuite) TestSelectBuilder() {
 	now := time.Now()
 
 	tests := []struct {
@@ -196,22 +195,20 @@ func TestSelectBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			sql, args := tt.builder.Build()
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				// Both empty, it's fine
-			} else if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
+			} else {
+				s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 			}
 		})
 	}
 }
 
-func TestUpdateBuilder(t *testing.T) {
+func (s *DSLSuite) TestUpdateBuilder() {
 	tests := []struct {
 		name         string
 		builder      dsl.Builder
@@ -244,22 +241,20 @@ func TestUpdateBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			sql, args := tt.builder.Build()
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				// Both empty, it's fine
-			} else if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
+			} else {
+				s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 			}
 		})
 	}
 }
 
-func TestDeleteBuilder(t *testing.T) {
+func (s *DSLSuite) TestDeleteBuilder() {
 	tests := []struct {
 		name         string
 		builder      dsl.Builder
@@ -279,22 +274,20 @@ func TestDeleteBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			sql, args := tt.builder.Build()
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				// Both empty, it's fine
-			} else if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
+			} else {
+				s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 			}
 		})
 	}
 }
 
-func TestJoinSelectBuilder(t *testing.T) {
+func (s *DSLSuite) TestJoinSelectBuilder() {
 	tests := []struct {
 		name         string
 		builder      dsl.Builder
@@ -364,23 +357,19 @@ func TestJoinSelectBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			sql, args := tt.builder.Build()
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				return
 			}
-			if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
-			}
+			s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 		})
 	}
 }
 
-func TestJoinUpdateDialectBuilder(t *testing.T) {
+func (s *DSLSuite) TestJoinUpdateDialectBuilder() {
 	tests := []struct {
 		name         string
 		dialect      persistent.Dialect
@@ -432,26 +421,22 @@ func TestJoinUpdateDialectBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			p := tt.builder.(interface {
 				BuildDialect(dialect persistent.Dialect) (string, []any)
 			})
 			sql, args := p.BuildDialect(tt.dialect)
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				return
 			}
-			if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
-			}
+			s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 		})
 	}
 }
 
-func TestJoinDeleteDialectBuilder(t *testing.T) {
+func (s *DSLSuite) TestJoinDeleteDialectBuilder() {
 	tests := []struct {
 		name         string
 		dialect      persistent.Dialect
@@ -497,26 +482,22 @@ func TestJoinDeleteDialectBuilder(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			expectedSQL := loadSQL(t, tt.name)
+		s.Run(tt.name, func() {
+			expectedSQL := loadSQL(s.T(), tt.name)
 			p := tt.builder.(interface {
 				BuildDialect(dialect persistent.Dialect) (string, []any)
 			})
 			sql, args := p.BuildDialect(tt.dialect)
-			if normSQL(sql) != normSQL(expectedSQL) {
-				t.Errorf("\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
-			}
+			s.Assert().Equal(normSQL(expectedSQL), normSQL(sql), "\nExpected SQL: %s\nGot SQL     : %s", expectedSQL, sql)
 			if len(args) == 0 && len(tt.expectedArgs) == 0 {
 				return
 			}
-			if !reflect.DeepEqual(args, tt.expectedArgs) {
-				t.Errorf("\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
-			}
+			s.Assert().True(reflect.DeepEqual(args, tt.expectedArgs), "\nExpected args: %v\nGot args     : %v", tt.expectedArgs, args)
 		})
 	}
 }
 
-func TestFailFastPanics(t *testing.T) {
+func (s *DSLSuite) TestFailFastPanics() {
 	tests := []struct {
 		name        string
 		panicAction func()
@@ -633,97 +614,102 @@ func TestFailFastPanics(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			defer func() {
-				if r := recover(); r == nil {
-					t.Errorf("Expected panic in test '%s', but execution continued normally", tt.name)
-				}
-			}()
-			tt.panicAction()
+		s.Run(tt.name, func() {
+			s.Assert().Panics(tt.panicAction, "Expected panic in test '%s', but execution continued normally", tt.name)
 		})
 	}
 }
 
-func TestResultFromJoinSelect(t *testing.T) {
-	o := models.OrderSch.As("o")
-	oi := models.OrderItemSch.As("oi")
+func (s *DSLSuite) TestResultFromJoinSelect() {
+	tests := []struct {
+		name string
+	}{
+		{name: "join select record"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			o := models.OrderSch.As("o")
+			oi := models.OrderItemSch.As("oi")
 
-	_ = dsl.WithJoins(
-		dsl.InnerJoin(oi.Source(), dsl.OnEq(o.ID, oi.OrderID)),
-	).
-		Select(o.CustomerID).
-		Select(oi.Quantity).
-		Select(dsl.Count(oi.ID))
+			_ = dsl.WithJoins(
+				dsl.InnerJoin(oi.Source(), dsl.OnEq(o.ID, oi.OrderID)),
+			).
+				Select(o.CustomerID).
+				Select(oi.Quantity).
+				Select(dsl.Count(oi.ID))
 
-	row := record.New(o.CustomerID, oi.Quantity, dsl.Count(oi.ID))
-	row.Set(o.CustomerID, "C-100")
-	row.Set(oi.Quantity, 3)
-	row.Set(dsl.Count(oi.ID), int64(2))
+			row := record.New(o.CustomerID, oi.Quantity, dsl.Count(oi.ID))
+			row.Set(o.CustomerID, "C-100")
+			row.Set(oi.Quantity, 3)
+			row.Set(dsl.Count(oi.ID), int64(2))
 
-	cid, ok := row.String("CustomerID").Get()
-	if !ok || cid != "C-100" {
-		t.Fatalf("expected CustomerID=C-100, got %v ok=%v", cid, ok)
-	}
-	qty, ok := row.Int("Quantity").Get()
-	if !ok || qty != 3 {
-		t.Fatalf("expected Quantity=3, got %v ok=%v", qty, ok)
-	}
-	cnt, ok := row.Any("count_id")
-	if !ok || cnt != int64(2) {
-		t.Fatalf("expected count_id=2, got %v ok=%v", cnt, ok)
-	}
+			cid, ok := row.String("CustomerID").Get()
+			s.Require().True(ok, "expected CustomerID=C-100, got %v ok=%v", cid, ok)
+			s.Require().Equal("C-100", cid)
 
-	bs, err := json.Marshal(row)
-	if err != nil {
-		t.Fatalf("json.Marshal error: %v", err)
-	}
+			qty, ok := row.Int("Quantity").Get()
+			s.Require().True(ok, "expected Quantity=3, got %v ok=%v", qty, ok)
+			s.Require().Equal(3, qty)
 
-	var m map[string]any
-	if err := json.Unmarshal(bs, &m); err != nil {
-		t.Fatalf("json.Unmarshal error: %v", err)
-	}
+			cnt, ok := row.Any("count_id")
+			s.Require().True(ok, "expected count_id=2, got %v ok=%v", cnt, ok)
+			s.Require().Equal(int64(2), cnt)
 
-	if _, ok := m["customer_id"]; !ok {
-		t.Fatalf("expected json key customer_id present, got %v", m)
-	}
-	if _, ok := m["quantity"]; !ok {
-		t.Fatalf("expected json key quantity present, got %v", m)
-	}
-	if _, ok := m["count_id"]; !ok {
-		t.Fatalf("expected json key count_id present, got %v", m)
-	}
-	if len(m) < 3 {
-		t.Fatalf("expected at least 3 json keys, got %v", m)
+			bs, err := json.Marshal(row)
+			s.Require().NoError(err)
+
+			var m map[string]any
+			s.Require().NoError(json.Unmarshal(bs, &m))
+
+			s.Require().Contains(m, "customer_id", "expected json key customer_id present, got %v", m)
+			s.Require().Contains(m, "quantity", "expected json key quantity present, got %v", m)
+			s.Require().Contains(m, "count_id", "expected json key count_id present, got %v", m)
+			s.Require().True(len(m) >= 3, "expected at least 3 json keys, got %v", m)
+		})
 	}
 }
 
-func TestResultFromSingleSelect(t *testing.T) {
-	_ = dsl.Select[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
-	row := record.New(models.OrderSch.ID, models.OrderSch.CustomerID)
-	row.Set(models.OrderSch.ID, "ORD-1")
-	row.Set(models.OrderSch.CustomerID, "C-1")
-	id, _ := row.Any("ID")
-	cid, _ := row.Any("CustomerID")
-	got := map[string]any{
-		"ID":         id,
-		"CustomerID": cid,
+func (s *DSLSuite) TestResultFromSingleSelect() {
+	tests := []struct {
+		name string
+	}{
+		{name: "single select record"},
 	}
-	if !reflect.DeepEqual(got, map[string]any{"ID": "ORD-1", "CustomerID": "C-1"}) {
-		t.Fatalf("unexpected result: %v", got)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			_ = dsl.Select[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
+			row := record.New(models.OrderSch.ID, models.OrderSch.CustomerID)
+			row.Set(models.OrderSch.ID, "ORD-1")
+			row.Set(models.OrderSch.CustomerID, "C-1")
+			id, _ := row.Any("ID")
+			cid, _ := row.Any("CustomerID")
+			got := map[string]any{
+				"ID":         id,
+				"CustomerID": cid,
+			}
+			s.Require().Equal(map[string]any{"ID": "ORD-1", "CustomerID": "C-1"}, got)
+		})
 	}
 }
 
-func TestRowsFrom(t *testing.T) {
-	_ = dsl.Select[models.Order](models.OrderSch.ID)
-	row0 := record.New(models.OrderSch.ID)
-	row0.Set(models.OrderSch.ID, "ORD-1")
-	row1 := record.New(models.OrderSch.ID)
-	row1.Set(models.OrderSch.ID, "ORD-2")
-	rows := []*record.ValueRecord{row0, row1}
-	if len(rows) != 2 {
-		t.Fatalf("expected 2 rows, got %d", len(rows))
+func (s *DSLSuite) TestRowsFrom() {
+	tests := []struct {
+		name string
+	}{
+		{name: "rows from select"},
 	}
-	if got, ok := rows[1].Any("ID"); !ok || got != "ORD-2" {
-		t.Fatalf("expected second row ID ORD-2, got %v ok=%v", got, ok)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			_ = dsl.Select[models.Order](models.OrderSch.ID)
+			row0 := record.New(models.OrderSch.ID)
+			row0.Set(models.OrderSch.ID, "ORD-1")
+			row1 := record.New(models.OrderSch.ID)
+			row1.Set(models.OrderSch.ID, "ORD-2")
+			rows := []*record.ValueRecord{row0, row1}
+			s.Require().Len(rows, 2)
+			got, ok := rows[1].Any("ID")
+			s.Require().True(ok, "expected second row ID ORD-2, got %v ok=%v", got, ok)
+			s.Require().Equal("ORD-2", got)
+		})
 	}
 }

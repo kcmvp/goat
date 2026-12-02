@@ -2,132 +2,145 @@ package web
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/suite"
 
 	"github.com/kcmvp/goat/testdata/models"
 )
 
-func TestValueObject_NestedDotPathAndArray(t *testing.T) {
-	inner := WithFields(ObjectField("Name", WithFields(Field[string]("First"))))
-	s := WithFields(
-		ObjectField("User", inner),
-		ArrayOfObjectField("Items", WithFields(Field[string]("Id"))),
-	)
+type ValueObjectSuite struct {
+	suite.Suite
+}
 
-	res := s.Validate(`{"user":{"name":{"first":"Bob"}},"items":[{"id":"a"},{"id":"b"}]}`)
-	if res.IsError() {
-		t.Fatalf("unexpected error %v", res.Error())
-	}
-	vo := res.MustGet()
+func TestValueObjectSuite(t *testing.T) {
+	suite.Run(t, new(ValueObjectSuite))
+}
 
-	if got := vo.MustString("user.name.first"); got != "Bob" {
-		t.Fatalf("user.name.first = %q, want Bob", got)
+func (s *ValueObjectSuite) TestValueObjectNestedDotPathAndArray() {
+	tests := []struct {
+		name string
+	}{
+		{name: "nested dot paths and array indices resolve"},
 	}
-	if got := vo.MustString("items.0.id"); got != "a" {
-		t.Fatalf("items.0.id = %q, want a", got)
-	}
-	if got := vo.MustString("items.1.id"); got != "b" {
-		t.Fatalf("items.1.id = %q, want b", got)
-	}
-	if v, ok := vo.Get("items"); !ok {
-		t.Fatalf("Get(items) = missing, want present")
-	} else if arr, ok := v.([]any); !ok || len(arr) != 2 {
-		t.Fatalf("Get(items) = %#v, want a 2-element slice", v)
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			inner := WithFields(ObjectField("Name", WithFields(Field[string]("First"))))
+			sch := WithFields(
+				ObjectField("User", inner),
+				ArrayOfObjectField("Items", WithFields(Field[string]("Id"))),
+			)
+
+			res := sch.Validate(`{"user":{"name":{"first":"Bob"}},"items":[{"id":"a"},{"id":"b"}]}`)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
+			vo := res.MustGet()
+
+			s.Require().Equal("Bob", vo.MustString("user.name.first"))
+			s.Require().Equal("a", vo.MustString("items.0.id"))
+			s.Require().Equal("b", vo.MustString("items.1.id"))
+
+			v, ok := vo.Get("items")
+			s.Require().True(ok, "Get(items) = missing, want present")
+			arr, ok := v.([]any)
+			s.Require().True(ok, "Get(items) = %#v, want a 2-element slice", v)
+			s.Require().Len(arr, 2)
+		})
 	}
 }
 
-func TestValueObject_TypeMismatchOptionAndMust(t *testing.T) {
-	s := WithFields(Field[string]("Name"))
-	res := s.Validate(`{"name":"x"}`)
-	if res.IsError() {
-		t.Fatalf("unexpected error %v", res.Error())
+func (s *ValueObjectSuite) TestValueObjectTypeMismatchOptionAndMust() {
+	tests := []struct {
+		name string
+	}{
+		{name: "type mismatch and missing keys yield None, Must forms panic"},
 	}
-	vo := res.MustGet()
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sch := WithFields(Field[string]("Name"))
+			res := sch.Validate(`{"name":"x"}`)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
+			vo := res.MustGet()
 
-	// A stored string is not an int: the Option is None.
-	if o := vo.Int("name"); o.IsPresent() {
-		t.Fatalf("Int(name) = %v, want None", o)
-	}
-	// A missing key yields None for every accessor.
-	if o := vo.String("missing"); o.IsPresent() {
-		t.Fatalf("String(missing) = %v, want None", o)
-	}
+			// A stored string is not an int: the Option is None.
+			s.Require().False(vo.Int("name").IsPresent(), "Int(name) = %v, want None", vo.Int("name"))
+			// A missing key yields None for every accessor.
+			s.Require().False(vo.String("missing").IsPresent(), "String(missing) = %v, want None", vo.String("missing"))
 
-	assertPanics(t, `no int value at "name"`, func() { vo.MustInt("name") })
-	assertPanics(t, `no string value at "missing"`, func() { vo.MustString("missing") })
-}
-
-func TestValueObject_MarshalFlattensQualifiedName(t *testing.T) {
-	s := WithFields(AttrField[models.Order, string](models.OrderSch.CustomerID))
-
-	res := s.Validate(`{"customer_id":"C-1"}`)
-	if res.IsError() {
-		t.Fatalf("unexpected error %v", res.Error())
-	}
-	vo := res.MustGet()
-
-	// AC-4 / FR-3.4: the QualifiedName "orders.CustomerID" is reachable ...
-	if got := vo.MustString("orders.CustomerID"); got != "C-1" {
-		t.Fatalf("orders.CustomerID = %q, want C-1", got)
-	}
-
-	b, err := json.Marshal(vo)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	marshaled := string(b)
-	// ... but the JSON output must be flat: no table-name prefix leaks into keys.
-	if strings.Contains(marshaled, "orders.") {
-		t.Fatalf("marshaled %s must not contain the QualifiedName prefix %q", marshaled, "orders.")
-	}
-	if !strings.Contains(marshaled, `"customer_id":"C-1"`) {
-		t.Fatalf("marshaled %s does not contain flat key customer_id", marshaled)
+			assertPanics(s.T(), `no int value at "name"`, func() { vo.MustInt("name") })
+			assertPanics(s.T(), `no string value at "missing"`, func() { vo.MustString("missing") })
+		})
 	}
 }
 
-func TestValueObject_FieldsSorted(t *testing.T) {
-	s := WithFields(
-		ObjectField("Address", WithFields(Field[string]("City"))),
-		Field[string]("Name"),
-	)
-	res := s.Validate(`{"address":{"city":"NYC"},"name":"n"}`)
-	if res.IsError() {
-		t.Fatalf("unexpected error %v", res.Error())
+func (s *ValueObjectSuite) TestValueObjectMarshalFlattensQualifiedName() {
+	tests := []struct {
+		name string
+	}{
+		{name: "marshal flattens the QualifiedName prefix"},
 	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sch := ViewFor[models.Order](models.OrderSch.CustomerID)
 
-	fields := res.MustGet().fields()
-	want := []string{"address.city", "name"}
-	if len(fields) != len(want) {
-		t.Fatalf("Fields() = %v, want %v", fields, want)
-	}
-	for i := range want {
-		if fields[i] != want[i] {
-			t.Fatalf("Fields() = %v, want %v (sorted)", fields, want)
-		}
+			res := sch.Validate(`{"customer_id":"C-1"}`)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
+			vo := res.MustGet()
+
+			// AC-4 / FR-3.4: the QualifiedName "orders.CustomerID" is reachable ...
+			s.Require().Equal("C-1", vo.MustString("orders.CustomerID"))
+
+			b, err := json.Marshal(vo)
+			s.Require().NoError(err)
+			marshaled := string(b)
+			// ... but the JSON output must be flat: no table-name prefix leaks into keys.
+			s.Require().NotContains(marshaled, "orders.")
+			s.Require().Contains(marshaled, `"customer_id":"C-1"`)
+		})
 	}
 }
 
-func TestVOFromAndPut(t *testing.T) {
-	vo := voFrom(models.OrderSch.ID(), models.OrderSch.CustomerID())
-	if _, ok := vo["id"]; !ok {
-		t.Fatalf("expected key id")
+func (s *ValueObjectSuite) TestValueObjectToRecord() {
+	tests := []struct {
+		name string
+		json string
+	}{
+		{name: "validated values materialize into a JSON-keyed record", json: `{"customer_id":"C-1"}`},
 	}
-	if _, ok := vo["customer_id"]; !ok {
-		t.Fatalf("expected key customer_id")
-	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sch := ViewFor[models.Order](models.OrderSch.CustomerID)
+			res := sch.Validate(tt.json)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
 
-	vo = Put(vo, models.OrderSch.ID(), "ORD-1")
-	if got, ok := vo["id"]; !ok || got != "ORD-1" {
-		t.Fatalf("unexpected value: %#v", vo["id"])
+			rec := res.MustGet().ToRecord()
+			s.Require().NotNil(rec)
+
+			// Stored under the JSON key "customer_id"; the Go name still resolves.
+			v, ok := rec.Any("CustomerID")
+			s.Require().True(ok, "record missing CustomerID; keys=%v", rec.Keys())
+			s.Assert().Equal("C-1", v)
+		})
 	}
 }
 
-func TestVOFromAttrs(t *testing.T) {
-	vo := VOFromAttrs[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
-	for _, key := range []string{"id", "customer_id"} {
-		if _, ok := vo[key]; !ok {
-			t.Fatalf("expected key %q in VO, got %v", key, vo)
-		}
+func (s *ValueObjectSuite) TestValueObjectFieldsSorted() {
+	tests := []struct {
+		name string
+		want []string
+	}{
+		{name: "fields are sorted", want: []string{"address.city", "name"}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			sch := WithFields(
+				ObjectField("Address", WithFields(Field[string]("City"))),
+				Field[string]("Name"),
+			)
+			res := sch.Validate(`{"address":{"city":"NYC"},"name":"n"}`)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
+
+			fields := res.MustGet().fields()
+			s.Require().Equal(tt.want, fields)
+		})
 	}
 }
