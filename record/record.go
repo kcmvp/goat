@@ -356,17 +356,8 @@ func (r *ValueRecord) setByAttr(k any, v any) {
 			Column() string
 			Type() reflect.Type
 		}
-		type colMetaFn interface {
-			colMeta() directMapping
-		}
 		type colMetaAnyFn interface {
 			colMeta() any
-		}
-		if c, ok := x.(colMetaFn); ok {
-			m := c.colMeta()
-			if m != nil {
-				key = utils.JSONKey(m.Name())
-			}
 		}
 		if key == "" {
 			if c, ok := x.(colMetaAnyFn); ok {
@@ -393,37 +384,6 @@ func (r *ValueRecord) setByAttr(k any, v any) {
 				if len(out) == 1 && out[0].CanInterface() {
 					if dm, ok := out[0].Interface().(directMapping); ok {
 						key = utils.JSONKey(dm.Name())
-					}
-				}
-			}
-		}
-		if key == "" {
-			if at := reflect.TypeOf(x); at != nil {
-				if at.Kind() == reflect.Struct || at.Kind() == reflect.Pointer {
-					v := reflect.ValueOf(x)
-					if v.Kind() == reflect.Pointer {
-						if v.IsNil() {
-							return
-						}
-						v = v.Elem()
-					}
-					if v.Kind() == reflect.Struct {
-						if mv := v.MethodByName("colMeta"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 {
-							out := mv.Call(nil)
-							if len(out) == 1 && out[0].CanInterface() {
-								mi := out[0].Interface()
-								if dm, ok := mi.(directMapping); ok {
-									key = utils.JSONKey(dm.Name())
-								} else if rmv := out[0]; rmv.IsValid() {
-									if nmv := rmv.MethodByName("Name"); nmv.IsValid() && nmv.Type().NumIn() == 0 && nmv.Type().NumOut() == 1 && nmv.Type().Out(0).Kind() == reflect.String {
-										outv := nmv.Call(nil)
-										if len(outv) == 1 {
-											key = utils.JSONKey(outv[0].String())
-										}
-									}
-								}
-							}
-						}
 					}
 				}
 			}
@@ -541,25 +501,8 @@ func attrToSpec(a any) (fieldSpec, bool) {
 		Column() string
 		Type() reflect.Type
 	}
-	type colMetaFn interface {
-		colMeta() directMapping
-	}
 	type colMetaAnyFn interface {
 		colMeta() any
-	}
-	if c, ok := a.(colMetaFn); ok {
-		m := c.colMeta()
-		if m != nil {
-			n, c, t := m.Name(), m.Column(), m.Type()
-			kind, _ := reflectKindToFieldKind(t)
-			return fieldSpec{
-				key:         utils.JSONKey(n),
-				logicalName: n,
-				column:      c,
-				kind:        kind,
-				typ:         t,
-			}, true
-		}
 	}
 	if c, ok := a.(colMetaAnyFn); ok {
 		m := c.colMeta()
@@ -640,118 +583,6 @@ func attrToSpec(a any) (fieldSpec, bool) {
 			kind:        kind,
 			typ:         typ,
 		}, true
-	}
-	at = reflect.TypeOf(a)
-	if at != nil {
-		if at.Kind() == reflect.Struct {
-			if mv := reflect.ValueOf(a).MethodByName("colMeta"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 {
-				out := mv.Call(nil)
-				if len(out) == 1 && out[0].CanInterface() {
-					mi := out[0].Interface()
-					if dm, ok := mi.(directMapping); ok {
-						n, c, t := dm.Name(), dm.Column(), dm.Type()
-						kind, _ := reflectKindToFieldKind(t)
-						return fieldSpec{
-							key:         utils.JSONKey(n),
-							logicalName: n,
-							column:      c,
-							kind:        kind,
-							typ:         t,
-						}, true
-					}
-					atmv := out[0]
-					if nmv := atmv.MethodByName("Name"); nmv.IsValid() && nmv.Type().NumIn() == 0 && nmv.Type().NumOut() == 1 && nmv.Type().Out(0).Kind() == reflect.String {
-						n := nmv.Call(nil)[0].String()
-						cv := ""
-						if cmv := atmv.MethodByName("Column"); cmv.IsValid() && cmv.Type().NumIn() == 0 && cmv.Type().NumOut() == 1 && cmv.Type().Out(0).Kind() == reflect.String {
-							cv = cmv.Call(nil)[0].String()
-						}
-						var typ reflect.Type
-						if tmv := atmv.MethodByName("Type"); tmv.IsValid() && tmv.Type().NumIn() == 0 && tmv.Type().NumOut() == 1 {
-							if to := tmv.Call(nil); len(to) == 1 && to[0].CanInterface() {
-								if t, ok := to[0].Interface().(reflect.Type); ok {
-									typ = t
-								}
-							}
-						}
-						kind, _ := reflectKindToFieldKind(typ)
-						return fieldSpec{
-							key:         utils.JSONKey(n),
-							logicalName: n,
-							column:      cv,
-							kind:        kind,
-							typ:         typ,
-						}, true
-					}
-				}
-			}
-		}
-		if at.Kind() != reflect.Func {
-			if pm, ok := pointerMap(a); ok {
-				return pm, true
-			}
-		}
-	}
-	return fieldSpec{}, false
-}
-
-func pointerMap(a any) (fieldSpec, bool) {
-	type directMapping interface {
-		Name() string
-		Column() string
-		Type() reflect.Type
-	}
-	at := reflect.TypeOf(a)
-	if at == nil {
-		return fieldSpec{}, false
-	}
-	if at.Kind() != reflect.Pointer {
-		return fieldSpec{}, false
-	}
-	at = at.Elem()
-	av := reflect.ValueOf(a)
-	if at.Kind() != reflect.Struct {
-		return fieldSpec{}, false
-	}
-	if mv := av.MethodByName("colMeta"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 {
-		out := mv.Call(nil)
-		if len(out) == 1 && out[0].CanInterface() {
-			if dm, ok := out[0].Interface().(directMapping); ok {
-				n, c, t := dm.Name(), dm.Column(), dm.Type()
-				kind, _ := reflectKindToFieldKind(t)
-				return fieldSpec{
-					key:         utils.JSONKey(n),
-					logicalName: n,
-					column:      c,
-					kind:        kind,
-					typ:         t,
-				}, true
-			}
-			atmv := out[0]
-			if nmv := atmv.MethodByName("Name"); nmv.IsValid() && nmv.Type().NumIn() == 0 && nmv.Type().NumOut() == 1 && nmv.Type().Out(0).Kind() == reflect.String {
-				n := nmv.Call(nil)[0].String()
-				cv := ""
-				if cmv := atmv.MethodByName("Column"); cmv.IsValid() && cmv.Type().NumIn() == 0 && cmv.Type().NumOut() == 1 && cmv.Type().Out(0).Kind() == reflect.String {
-					cv = cmv.Call(nil)[0].String()
-				}
-				var typ reflect.Type
-				if tmv := atmv.MethodByName("Type"); tmv.IsValid() && tmv.Type().NumIn() == 0 && tmv.Type().NumOut() == 1 {
-					if to := tmv.Call(nil); len(to) == 1 && to[0].CanInterface() {
-						if t, ok := to[0].Interface().(reflect.Type); ok {
-							typ = t
-						}
-					}
-				}
-				kind, _ := reflectKindToFieldKind(typ)
-				return fieldSpec{
-					key:         utils.JSONKey(n),
-					logicalName: n,
-					column:      cv,
-					kind:        kind,
-					typ:         typ,
-				}, true
-			}
-		}
 	}
 	return fieldSpec{}, false
 }
