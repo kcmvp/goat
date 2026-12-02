@@ -508,6 +508,7 @@ func pointerMap(a any) (fieldSpec, bool) {
 func RecordFromAttrs(attrs ...any) *ValueRecord {
 	fields := make(map[string]FieldSpec, len(attrs))
 	keys := make([]string, 0, len(attrs))
+	var lastKey string
 	for _, a := range attrs {
 		var spec fieldSpec
 		var ok bool
@@ -526,6 +527,13 @@ func RecordFromAttrs(attrs ...any) *ValueRecord {
 				}
 			}
 		case FieldOption:
+			// Apply the option to the most recently added field spec.
+			if lastKey != "" {
+				if fs, ok := fields[lastKey].(fieldSpec); ok {
+					x(&fs)
+					fields[lastKey] = fs
+				}
+			}
 			continue
 		default:
 			spec, ok = attrToSpec(x)
@@ -538,6 +546,7 @@ func RecordFromAttrs(attrs ...any) *ValueRecord {
 		}
 		fields[spec.key] = spec
 		keys = append(keys, spec.key)
+		lastKey = spec.key
 	}
 	return &ValueRecord{fields: fields, values: map[string]any{}, keys: keys}
 }
