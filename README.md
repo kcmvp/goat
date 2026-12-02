@@ -8,9 +8,6 @@
   <a href="https://pkg.go.dev/github.com/kcmvp/goat">
     <img src="https://pkg.go.dev/badge/github.com/kcmvp/goat.svg" alt="Go Reference"/>
   </a>
-  <a href="https://goreportcard.com/report/github.com/kcmvp/goat">
-    <img src="https://goreportcard.com/badge/github.com/kcmvp/goat" alt="report"/>
-  </a>
   <a href="https://github.com/kcmvp/goat/blob/main/.github/workflows/ci.yml" rel="nofollow">
      <img src="https://img.shields.io/github/actions/workflow/status/kcmvp/got/ci.yml?branch=main" alt="Build" />
   </a>
