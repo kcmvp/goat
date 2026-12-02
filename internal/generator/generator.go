@@ -20,11 +20,6 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-//go:embed schema.tmpl
-var schemaTemplate string
-
-var _ embed.FS
-
 // AttributeMeta mirrors dsl.AttributeMeta (4-field minimal set, C-5-2).
 // Kept as a self-contained copy here to avoid generator depending on the dsl package.
 type AttributeMeta struct {
@@ -56,6 +51,234 @@ type FieldInfo struct {
 	ExplicitNullable bool // true when user explicitly wrote ddl:"nullable" (NOT NULL → NULL override).
 }
 
+// ParseModels parses Go files under the given directory and finds structs that implement entity.Entity.
+// Tag contract (fixed, not configurable): db / ddl / comment (see README.md §1).
+// Default rules (README.md §2) are applied to each model after tag parsing: explicit user intent
+// (db/ddl/comment tags) always wins over defaults.
+func ParseModels(dir string) ([]ModelInfo, string, error) {
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:   dir,
+		Tests: false, // Ignore test files.
+	}
+
+	pkgs, err := packages.Load(cfg, ".")
+	if err != nil {
+		return nil, "", fmt.Errorf("packages.Load failed: %w", err)
+	}
+
+	if packages.PrintErrors(pkgs) > 0 {
+		return nil, "", fmt.Errorf("packages contains errors")
+	}
+
+	if len(pkgs) == 0 {
+		return nil, "", fmt.Errorf("no packages found in %s", dir)
+	}
+
+	pkg := pkgs[0] // We typically only parse the main package under the target directory.
+	pkgName := pkg.Name
+
+	// Strict check: whether the type implements entity.Entity.
+	var modelInterface *types.Interface
+	entityPkgPath := "github.com/kcmvp/goat/entity"
+
+	// 1) Try to locate Entity in imported packages.
+	for _, importedPkg := range pkg.Imports {
+		if importedPkg.PkgPath == entityPkgPath {
+			obj := importedPkg.Types.Scope().Lookup("Entity")
+			if obj != nil {
+				if iface, ok := obj.Type().Underlying().(*types.Interface); ok {
+					modelInterface = iface
+					break
+				}
+			}
+		}
+	}
+
+	// 2) If not found and the current package is the target package, lookup from current scope.
+	if modelInterface == nil && pkg.PkgPath == entityPkgPath {
+		obj := pkg.Types.Scope().Lookup("Entity")
+		if obj != nil {
+			if iface, ok := obj.Type().Underlying().(*types.Interface); ok {
+				modelInterface = iface
+			}
+		}
+	}
+
+	var models []ModelInfo
+
+	for _, file := range pkg.Syntax {
+		ast.Inspect(file, func(n ast.Node) bool {
+			// Find type declarations.
+			typeSpec, ok := n.(*ast.TypeSpec)
+			if !ok || !typeSpec.Name.IsExported() {
+				return true
+			}
+
+			// Must be a struct.
+			structType, ok := typeSpec.Type.(*ast.StructType)
+			if !ok {
+				return true
+			}
+
+			// Strict check: whether it implements entity.Entity.
+			// Fallback: if types.Implements fails (e.g. due to incomplete import graph in some test fixtures),
+			// we fall back to a method-name check on "TableName".
+
+			obj := pkg.TypesInfo.Defs[typeSpec.Name]
+			if obj != nil {
+				t := obj.Type()
+				ptrType := types.NewPointer(t)
+
+				hasMethod := false
+				if modelInterface != nil {
+					if types.Implements(t, modelInterface) || types.Implements(ptrType, modelInterface) {
+						hasMethod = true
+					}
+				}
+
+				// Fallback: if the struct has a "TableName" method, treat it as Entity.
+				// go/packages may not build a complete import graph for certain partial test directories.
+				if !hasMethod {
+					mset := types.NewMethodSet(t)
+					pmset := types.NewMethodSet(ptrType)
+					for method := range mset.Methods() {
+						if method.Obj().Name() == "TableName" {
+							hasMethod = true
+						}
+					}
+					for method := range pmset.Methods() {
+						if method.Obj().Name() == "TableName" {
+							hasMethod = true
+						}
+					}
+				}
+
+				if !hasMethod {
+					return true // Not an entity, skip.
+				}
+			}
+
+			tableName := ""
+			if obj != nil {
+				tableName = resolveTableName(pkg, obj.Type())
+			}
+			if tableName == "" {
+				tableName = lo.SnakeCase(typeSpec.Name.Name)
+			}
+
+			model := ModelInfo{
+				Name:      typeSpec.Name.Name,
+				TableName: tableName,
+			}
+
+			fieldIndex := 0
+			for _, field := range structType.Fields.List {
+				if len(field.Names) == 0 || !field.Names[0].IsExported() {
+					fieldIndex++
+					continue
+				}
+
+				fieldName := field.Names[0].Name
+				columnName := ""
+				var goType reflect.Type
+
+				if pkg.TypesInfo != nil && field.Names[0].Obj != nil {
+					if def, ok := pkg.TypesInfo.Defs[field.Names[0]]; ok && def != nil {
+						goType = typesTypeToReflect(def.Type())
+					}
+				}
+
+				var tagValue string
+				if field.Tag != nil {
+					tagValue = strings.Trim(field.Tag.Value, "`")
+					columnName = parseTag(tagValue, "db")
+				}
+
+				// Note: columnName is deliberately NOT derived toSnakeCase here.
+				// Default rule ★0 is applied inside applyDefaultsToModel pass below so that
+				// explicit db:"..." tags always win, and the toSnakeCase conversion is
+				// centralized in one place.
+
+				constraints := validator.FieldConstraints{}
+				meta := AttributeMeta{}
+				comment := ""
+				isIndex := false
+				nullableExplicit := false
+				if tagValue != "" {
+					isIndex, nullableExplicit = parseDDLTag(parseTag(tagValue, "ddl"), &meta, &constraints)
+					comment = parseTag(tagValue, "comment")
+				}
+
+				model.Fields = append(model.Fields, FieldInfo{
+					Name:             fieldName,
+					Column:           columnName,
+					Index:            fieldIndex,
+					GoType:           goType,
+					Comment:          comment,
+					Constraints:      constraints,
+					Meta:             meta,
+					DDLIndex:         isIndex,
+					ExplicitNullable: nullableExplicit,
+				})
+				fieldIndex++
+			}
+
+			// Only collect structs that actually have fields.
+			if len(model.Fields) > 0 {
+				applyDefaultsToModel(&model)
+				models = append(models, model)
+			}
+
+			return true
+		})
+	}
+
+	return models, pkgName, nil
+}
+
+type TemplateData struct {
+	PkgName string
+	Models  []ModelInfo
+}
+
+// GenerateSchema generates code based on the parsed models.
+func GenerateSchema(dir string, pkgName string, models []ModelInfo) error {
+	tmpl, err := template.New("schema").Parse(schemaTemplate)
+	if err != nil {
+		return err
+	}
+
+	var buf bytes.Buffer
+	data := TemplateData{
+		PkgName: pkgName,
+		Models:  models,
+	}
+
+	if execErr := tmpl.Execute(&buf, data); execErr != nil {
+		return execErr
+	}
+
+	// Format generated code (equivalent to gofmt).
+	formatted, err := format.Source(buf.Bytes())
+	if err != nil {
+		// If formatting fails, still write the raw output for easier debugging.
+		outPath := filepath.Join(dir, "strsch_gen.go")
+		_ = os.WriteFile(outPath, buf.Bytes(), 0644)
+		return fmt.Errorf("failed to format generated code: %w", err)
+	}
+
+	outPath := filepath.Join(dir, "strsch_gen.go")
+	return os.WriteFile(outPath, formatted, 0644)
+}
+
+// Unexported helpers.
+
+//go:embed schema.tmpl
+var schemaTemplate string
+
+var _ embed.FS
+
 // parseTag parses the target attribute from a struct tag value.
 // tag is the full tag string (with or without surrounding backticks).
 // targetTagName is one of "db", "ddl", "comment".
@@ -73,6 +296,37 @@ func parseTag(tag string, targetTagName string) string {
 		}
 	}
 	return ""
+}
+
+// splitDDLTokens splits a ddl tag value on commas that are NOT inside parentheses,
+// so that decimal(10,2) stays as a single token instead of being torn apart.
+func splitDDLTokens(s string) []string {
+	var tokens []string
+	depth := 0
+	var cur strings.Builder
+	for _, r := range s {
+		switch r {
+		case '(':
+			depth++
+			cur.WriteRune(r)
+		case ')':
+			depth--
+			cur.WriteRune(r)
+		case ',':
+			if depth == 0 {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+			} else {
+				cur.WriteRune(r)
+			}
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
 }
 
 // parseDDLTag parses the comma-separated list from `ddl:"..."` tag.
@@ -97,7 +351,7 @@ func parseDDLTag(ddl string, meta *AttributeMeta, constraints *validator.FieldCo
 	if ddl == "" {
 		return false, false
 	}
-	tokens := strings.Split(ddl, ",")
+	tokens := splitDDLTokens(ddl)
 
 	for _, raw := range tokens {
 		tok := strings.TrimSpace(raw)
@@ -356,12 +610,13 @@ func toSnakeCase(name string) string {
 			}
 			sb.WriteRune(r + ('a' - 'A'))
 		case isDigit:
-			// Underscore before a digit block if the previous rune is a lowercase/uppercase letter
-			// (boundary between a word stem and a numeric suffix, e.g. V2 → _v2).
+			// Underscore before a digit block only when the previous rune is a lowercase
+			// letter. When the previous rune is uppercase (e.g. the 'V' in 'V2'), the
+			// uppercase-letter rule already inserted the boundary underscore, so we must
+			// not add another one — otherwise 'V2' becomes 'v_2' instead of 'v2'.
 			if i > 0 {
 				prev := runes[i-1]
-				prevLetter := (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z')
-				if prevLetter {
+				if prev >= 'a' && prev <= 'z' {
 					sb.WriteByte('_')
 				}
 			}
@@ -493,225 +748,4 @@ func applyDefaultsToModel(m *ModelInfo) {
 			}
 		}
 	}
-}
-
-// ParseModels parses Go files under the given directory and finds structs that implement entity.Entity.
-// Tag contract (fixed, not configurable): db / ddl / comment (see README.md §1).
-// Default rules (README.md §2) are applied to each model after tag parsing: explicit user intent
-// (db/ddl/comment tags) always wins over defaults.
-func ParseModels(dir string) ([]ModelInfo, string, error) {
-	cfg := &packages.Config{
-		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:   dir,
-		Tests: false, // Ignore test files.
-	}
-
-	pkgs, err := packages.Load(cfg, ".")
-	if err != nil {
-		return nil, "", fmt.Errorf("packages.Load failed: %w", err)
-	}
-
-	if packages.PrintErrors(pkgs) > 0 {
-		return nil, "", fmt.Errorf("packages contains errors")
-	}
-
-	if len(pkgs) == 0 {
-		return nil, "", fmt.Errorf("no packages found in %s", dir)
-	}
-
-	pkg := pkgs[0] // We typically only parse the main package under the target directory.
-	pkgName := pkg.Name
-
-	// Strict check: whether the type implements entity.Entity.
-	var modelInterface *types.Interface
-	entityPkgPath := "github.com/kcmvp/goat/entity"
-
-	// 1) Try to locate Entity in imported packages.
-	for _, importedPkg := range pkg.Imports {
-		if importedPkg.PkgPath == entityPkgPath {
-			obj := importedPkg.Types.Scope().Lookup("Entity")
-			if obj != nil {
-				if iface, ok := obj.Type().Underlying().(*types.Interface); ok {
-					modelInterface = iface
-					break
-				}
-			}
-		}
-	}
-
-	// 2) If not found and the current package is the target package, lookup from current scope.
-	if modelInterface == nil && pkg.PkgPath == entityPkgPath {
-		obj := pkg.Types.Scope().Lookup("Entity")
-		if obj != nil {
-			if iface, ok := obj.Type().Underlying().(*types.Interface); ok {
-				modelInterface = iface
-			}
-		}
-	}
-
-	var models []ModelInfo
-
-	for _, file := range pkg.Syntax {
-		ast.Inspect(file, func(n ast.Node) bool {
-			// Find type declarations.
-			typeSpec, ok := n.(*ast.TypeSpec)
-			if !ok || !typeSpec.Name.IsExported() {
-				return true
-			}
-
-			// Must be a struct.
-			structType, ok := typeSpec.Type.(*ast.StructType)
-			if !ok {
-				return true
-			}
-
-			// Strict check: whether it implements entity.Entity.
-			// Fallback: if types.Implements fails (e.g. due to incomplete import graph in some test fixtures),
-			// we fall back to a method-name check on "TableName".
-
-			obj := pkg.TypesInfo.Defs[typeSpec.Name]
-			if obj != nil {
-				t := obj.Type()
-				ptrType := types.NewPointer(t)
-
-				hasMethod := false
-				if modelInterface != nil {
-					if types.Implements(t, modelInterface) || types.Implements(ptrType, modelInterface) {
-						hasMethod = true
-					}
-				}
-
-				// Fallback: if the struct has a "TableName" method, treat it as Entity.
-				// go/packages may not build a complete import graph for certain partial test directories.
-				if !hasMethod {
-					mset := types.NewMethodSet(t)
-					pmset := types.NewMethodSet(ptrType)
-					for method := range mset.Methods() {
-						if method.Obj().Name() == "TableName" {
-							hasMethod = true
-						}
-					}
-					for method := range pmset.Methods() {
-						if method.Obj().Name() == "TableName" {
-							hasMethod = true
-						}
-					}
-				}
-
-				if !hasMethod {
-					return true // Not an entity, skip.
-				}
-			}
-
-			tableName := ""
-			if obj != nil {
-				tableName = resolveTableName(pkg, obj.Type())
-			}
-			if tableName == "" {
-				tableName = lo.SnakeCase(typeSpec.Name.Name)
-			}
-
-			model := ModelInfo{
-				Name:      typeSpec.Name.Name,
-				TableName: tableName,
-			}
-
-			fieldIndex := 0
-			for _, field := range structType.Fields.List {
-				if len(field.Names) == 0 || !field.Names[0].IsExported() {
-					fieldIndex++
-					continue
-				}
-
-				fieldName := field.Names[0].Name
-				columnName := ""
-				var goType reflect.Type
-
-				if pkg.TypesInfo != nil && field.Names[0].Obj != nil {
-					if def, ok := pkg.TypesInfo.Defs[field.Names[0]]; ok && def != nil {
-						goType = typesTypeToReflect(def.Type())
-					}
-				}
-
-				var tagValue string
-				if field.Tag != nil {
-					tagValue = strings.Trim(field.Tag.Value, "`")
-					columnName = parseTag(tagValue, "db")
-				}
-
-				// Note: columnName is deliberately NOT derived toSnakeCase here.
-				// Default rule ★0 is applied inside applyDefaultsToModel pass below so that
-				// explicit db:"..." tags always win, and the toSnakeCase conversion is
-				// centralized in one place.
-
-				constraints := validator.FieldConstraints{}
-				meta := AttributeMeta{}
-				comment := ""
-				isIndex := false
-				nullableExplicit := false
-				if tagValue != "" {
-					isIndex, nullableExplicit = parseDDLTag(parseTag(tagValue, "ddl"), &meta, &constraints)
-					comment = parseTag(tagValue, "comment")
-				}
-
-				model.Fields = append(model.Fields, FieldInfo{
-					Name:             fieldName,
-					Column:           columnName,
-					Index:            fieldIndex,
-					GoType:           goType,
-					Comment:          comment,
-					Constraints:      constraints,
-					Meta:             meta,
-					DDLIndex:         isIndex,
-					ExplicitNullable: nullableExplicit,
-				})
-				fieldIndex++
-			}
-
-			// Only collect structs that actually have fields.
-			if len(model.Fields) > 0 {
-				applyDefaultsToModel(&model)
-				models = append(models, model)
-			}
-
-			return true
-		})
-	}
-
-	return models, pkgName, nil
-}
-
-type TemplateData struct {
-	PkgName string
-	Models  []ModelInfo
-}
-
-// GenerateSchema generates code based on the parsed models.
-func GenerateSchema(dir string, pkgName string, models []ModelInfo) error {
-	tmpl, err := template.New("schema").Parse(schemaTemplate)
-	if err != nil {
-		return err
-	}
-
-	var buf bytes.Buffer
-	data := TemplateData{
-		PkgName: pkgName,
-		Models:  models,
-	}
-
-	if execErr := tmpl.Execute(&buf, data); execErr != nil {
-		return execErr
-	}
-
-	// Format generated code (equivalent to gofmt).
-	formatted, err := format.Source(buf.Bytes())
-	if err != nil {
-		// If formatting fails, still write the raw output for easier debugging.
-		outPath := filepath.Join(dir, "strsch_gen.go")
-		_ = os.WriteFile(outPath, buf.Bytes(), 0644)
-		return fmt.Errorf("failed to format generated code: %w", err)
-	}
-
-	outPath := filepath.Join(dir, "strsch_gen.go")
-	return os.WriteFile(outPath, formatted, 0644)
 }

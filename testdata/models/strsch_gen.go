@@ -8,25 +8,6 @@ import (
 	"github.com/kcmvp/goat/validator"
 )
 
-// Avoid unused-validator-import error when no constraints / meta registered for any field.
-var _strschGenValidatorSentinel = validator.FieldConstraints{}
-
-// Helper function to safely get reflect.Type
-func typeOf[T any]() reflect.Type {
-	return reflect.TypeOf(*new(T))
-}
-
-// Helper function to safely get a field type by name.
-func fieldType(typ reflect.Type, name string) reflect.Type {
-	field, ok := typ.FieldByName(name)
-	if !ok {
-		panic("strsch_gen: " + typ.String() + "." + name + " not found")
-	}
-	return field.Type
-}
-
-var _ProductType = typeOf[Product]()
-
 // ProductSchema is the schema mapping type for the Product entity.
 type ProductSchema struct {
 	ID    dsl.Attribute[Product]
@@ -79,8 +60,6 @@ func (ProductSchema) As(alias string) ProductRefs {
 		Stock: dsl.Bind(src, ProductSch.Stock),
 	}
 }
-
-var _OrderType = typeOf[Order]()
 
 // OrderSchema is the schema mapping type for the Order entity.
 type OrderSchema struct {
@@ -140,8 +119,6 @@ func (OrderSchema) As(alias string) OrderRefs {
 	}
 }
 
-var _OrderItemType = typeOf[OrderItem]()
-
 // OrderItemSchema is the schema mapping type for the OrderItem entity.
 type OrderItemSchema struct {
 	ID        dsl.Attribute[OrderItem]
@@ -198,6 +175,31 @@ func (OrderItemSchema) As(alias string) OrderItemRefs {
 		Quantity:  dsl.Bind(src, OrderItemSch.Quantity),
 		UnitPrice: dsl.Bind(src, OrderItemSch.UnitPrice),
 	}
+}
+
+// Unexported helpers.
+
+// Avoid unused-validator-import error when no constraints / meta registered for any field.
+var _strschGenValidatorSentinel = validator.FieldConstraints{}
+
+var _ProductType = typeOf[Product]()
+
+var _OrderType = typeOf[Order]()
+
+var _OrderItemType = typeOf[OrderItem]()
+
+// Helper function to safely get reflect.Type
+func typeOf[T any]() reflect.Type {
+	return reflect.TypeOf(*new(T))
+}
+
+// Helper function to safely get a field type by name.
+func fieldType(typ reflect.Type, name string) reflect.Type {
+	field, ok := typ.FieldByName(name)
+	if !ok {
+		panic("strsch_gen: " + typ.String() + "." + name + " not found")
+	}
+	return field.Type
 }
 
 func init() {

@@ -126,12 +126,12 @@ Wrap an attribute to change a single field before handing it to `ViewFor`:
 ```go
 web.Optional[models.Order](models.OrderSch.Status)             // not required
 web.Required[models.Order](models.OrderSch.Status)             // required
-web.WithoutValidators[models.Order](models.OrderSch.Status)    // clear all validators
+web.EraseInherited[models.Order](models.OrderSch.Status)       // drop the model-inherited (L1) validators
 web.WithValidators[models.Order, int](models.OrderSch.Status, validator.OneOf(1, 2, 3))
 ```
 
 > **Why the explicit `[T]`?** Go cannot infer a type parameter from a parameterized interface
-> held in a concrete generic value, so `Optional` / `Required` / `WithoutValidators` /
+> held in a concrete generic value, so `Optional` / `Required` / `EraseInherited` /
 > `WithValidators` always spell out `T` (and `V` for `WithValidators`). The verbosity is the
 > price of the compile-time lock.
 
@@ -143,14 +143,25 @@ Effective validators for a field are merged from three layers, in order:
 |---|---|---|
 | **L1** | DDL constraints from the generated constraint provider | `Required`, `MaxLength`, `Decimal` |
 | **L2** | Explicit validators you pass | `validator.Email()`, `validator.MinLength(3)` |
-| **L3** | Chainable overrides | `Optional` / `Required` / `WithoutValidators` |
+| **L3** | Chainable overrides | `Optional` / `Required` / `EraseInherited` |
 
-A **typesafe field is required by default**; `Optional` turns that off. Duplicate validator
-names panic, so to fully rewrite a field's validators combine `WithoutValidators` first:
+A **typesafe field is required by default**; `Optional` turns that off. `EraseInherited` drops
+only the validators inherited from the model's DDL constraints (L1) and keeps every validator
+you supply explicitly (L2). With no argument it clears the whole inherited layer; pass one or
+more validators to clear just those by name, which is how you relax a single inherited
+constraint:
+
+```go
+web.EraseInherited[models.Order](models.OrderSch.CustomerID)                         // drop every inherited validator
+web.EraseInherited[models.Order](models.OrderSch.CustomerID, validator.MaxLength(0)) // drop only the inherited max_length
+```
+
+Duplicate validator names panic, so combine `EraseInherited` with `WithValidators` when
+rewriting an inherited validator under the same name:
 
 ```go
 web.WithValidators[models.Order, string](
-    web.WithoutValidators[models.Order](models.OrderSch.CustomerID),
+    web.EraseInherited[models.Order](models.OrderSch.CustomerID),
     validator.UUID(),
 )
 ```
@@ -192,7 +203,7 @@ Constructors:
 web.Field[int]("price").Optional()                       // drop "required"
 web.Field[string]("tag").AsArray()                       // scalar array
 web.Field[string]("addr").AsObject(nested)               // embedded object
-web.Field[string]("tag").WithoutAllValidators()          // clear validators
+web.Field[string]("tag").EraseInherited()                // no-op: view-only fields inherit nothing
 web.Field[string]("tag").WithValidatorsOf(validator.UUID())
 ```
 

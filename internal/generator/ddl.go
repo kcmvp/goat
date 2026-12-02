@@ -30,6 +30,8 @@ func RenderSchemaDDL(models []ModelInfo, dialect string) (string, error) {
 	}
 }
 
+// Unexported helpers.
+
 func header(dialect string) string {
 	return fmt.Sprintf(
 		"-- ============================================================\n"+

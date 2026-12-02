@@ -254,6 +254,6 @@ validator.SetGlobalConstraintProvider(validator.MapConstraintProvider{
 Three-layer validation priority (the VO layer overrides L1):
 - **L1 weakest: auto-injection (Entity ddl structural tag + default rules) → injected into the validator L1 layer (DDL structural-layer defaults)**
 - **L2: VO explicit chained layer (business Email/MinLength/Between/OneOf) → overrides L1**
-- **L3 highest: SchemaFor OverrideFunc four typed helpers (OptionalAttr/WithoutAllValidators, etc.) → highest priority**
+- **L3 highest: SchemaFor OverrideFunc four typed helpers (OptionalAttr/EraseInherited, etc.) → highest priority**
 
 **The generator does not depend on the dsl/validator packages (to avoid circular dependencies), but `strsch gen` calls their exported functions through the generated `init()` code to complete registration. entity + the two exported functions (RegisterAttributeMeta / SetGlobalConstraintProvider) complete the L1-layer assembly, ensuring the Entity is the single SSOT and that the runtime registry is its derivative (not a second source).**

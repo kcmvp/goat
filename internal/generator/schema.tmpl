@@ -7,26 +7,7 @@ import (
 	"github.com/kcmvp/goat/dsl"
 	"github.com/kcmvp/goat/validator"
 )
-
-// Avoid unused-validator-import error when no constraints / meta registered for any field.
-var _strschGenValidatorSentinel = validator.FieldConstraints{}
-
-// Helper function to safely get reflect.Type
-func typeOf[T any]() reflect.Type {
-	return reflect.TypeOf(*new(T))
-}
-
-// Helper function to safely get a field type by name.
-func fieldType(typ reflect.Type, name string) reflect.Type {
-	field, ok := typ.FieldByName(name)
-	if !ok {
-		panic("strsch_gen: " + typ.String() + "." + name + " not found")
-	}
-	return field.Type
-}
-
 {{- range $model := .Models}}
-var _{{$model.Name}}Type = typeOf[{{$model.Name}}]()
 
 // {{$model.Name}}Schema is the schema mapping type for the {{$model.Name}} entity.
 type {{$model.Name}}Schema struct {
@@ -76,6 +57,29 @@ func ({{$model.Name}}Schema) As(alias string) {{$model.Name}}Refs {
 	}
 }
 {{- end}}
+
+// Unexported helpers.
+
+// Avoid unused-validator-import error when no constraints / meta registered for any field.
+var _strschGenValidatorSentinel = validator.FieldConstraints{}
+{{- range $model := .Models}}
+
+var _{{$model.Name}}Type = typeOf[{{$model.Name}}]()
+{{- end}}
+
+// Helper function to safely get reflect.Type
+func typeOf[T any]() reflect.Type {
+	return reflect.TypeOf(*new(T))
+}
+
+// Helper function to safely get a field type by name.
+func fieldType(typ reflect.Type, name string) reflect.Type {
+	field, ok := typ.FieldByName(name)
+	if !ok {
+		panic("strsch_gen: " + typ.String() + "." + name + " not found")
+	}
+	return field.Type
+}
 
 func init() {
 	// ---- L1 AttributeMeta auto-registration (derived from ddl tag on Entity struct) ----

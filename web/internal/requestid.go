@@ -41,6 +41,8 @@ func NewRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
+// Unexported helpers.
+
 // traceIDFromTraceparent extracts the trace-id from a W3C traceparent value of
 // the form "version-traceid-spanid-flags", where traceid is 32 hex chars and
 // must not be all zero.

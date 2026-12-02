@@ -122,11 +122,15 @@ func URLParams(c *gin.Context) map[string]string {
 	return nil
 }
 
+// Unexported implementations.
+
 // errorBody is the default 400 response: a summary plus per-field messages.
 type errorBody struct {
 	Error  string            `json:"error"`
 	Fields map[string]string `json:"fields,omitempty"`
 }
+
+// Unexported helpers.
 
 // newErrorBody builds a 400 body, expanding a *web.ValidationError into per-field
 // messages so clients can render errors field by field.

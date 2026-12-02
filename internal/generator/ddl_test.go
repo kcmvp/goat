@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 )
@@ -130,6 +132,73 @@ func (s *DDLSsuite) TestRenderSchemaDDL() {
 				got = mergeExtraSSOT(s.T(), got, tt.extra)
 			}
 			assertEqualGolden(s.T(), got, tt.golden)
+		})
+	}
+}
+
+// TestDefaultColType exercises every branch of defaultColType's type/dialect switch.
+func (s *DDLSsuite) TestDefaultColType() {
+	type customStruct struct{ X int }
+	tests := []struct {
+		name     string
+		goType   reflect.Type
+		mysql    string
+		postgres string
+		sqlite   string
+	}{
+		{name: "nil", goType: nil, mysql: "TEXT", postgres: "TEXT", sqlite: "TEXT"},
+		{name: "string", goType: reflect.TypeOf(""), mysql: "VARCHAR(255)", postgres: "VARCHAR(255)", sqlite: "TEXT"},
+		{name: "bool", goType: reflect.TypeOf(false), mysql: "TINYINT(1)", postgres: "BOOLEAN", sqlite: "INTEGER"},
+		{name: "int", goType: reflect.TypeOf(0), mysql: "BIGINT", postgres: "BIGINT", sqlite: "INTEGER"},
+		{name: "int8", goType: reflect.TypeOf(int8(0)), mysql: "TINYINT", postgres: "SMALLINT", sqlite: "INTEGER"},
+		{name: "int16", goType: reflect.TypeOf(int16(0)), mysql: "SMALLINT", postgres: "SMALLINT", sqlite: "INTEGER"},
+		{name: "int32", goType: reflect.TypeOf(int32(0)), mysql: "INT", postgres: "INTEGER", sqlite: "INTEGER"},
+		{name: "int64", goType: reflect.TypeOf(int64(0)), mysql: "BIGINT", postgres: "BIGINT", sqlite: "INTEGER"},
+		{name: "uint", goType: reflect.TypeOf(uint(0)), mysql: "BIGINT UNSIGNED", postgres: "BIGINT", sqlite: "BIGINT"},
+		{name: "uint8", goType: reflect.TypeOf(uint8(0)), mysql: "TINYINT UNSIGNED", postgres: "SMALLINT", sqlite: "INTEGER"},
+		{name: "uint16", goType: reflect.TypeOf(uint16(0)), mysql: "SMALLINT UNSIGNED", postgres: "INTEGER", sqlite: "INTEGER"},
+		{name: "uint32", goType: reflect.TypeOf(uint32(0)), mysql: "INT UNSIGNED", postgres: "BIGINT", sqlite: "BIGINT"},
+		{name: "uint64", goType: reflect.TypeOf(uint64(0)), mysql: "BIGINT UNSIGNED", postgres: "NUMERIC(20)", sqlite: "INTEGER"},
+		{name: "float32", goType: reflect.TypeOf(float32(0)), mysql: "FLOAT", postgres: "REAL", sqlite: "REAL"},
+		{name: "float64", goType: reflect.TypeOf(float64(0)), mysql: "DOUBLE", postgres: "DOUBLE PRECISION", sqlite: "REAL"},
+		{name: "time.Time", goType: reflect.TypeOf(time.Time{}), mysql: "DATETIME(3)", postgres: "TIMESTAMPTZ", sqlite: "TEXT"},
+		{name: "[]byte", goType: reflect.TypeOf([]byte{}), mysql: "LONGBLOB", postgres: "BYTEA", sqlite: "BLOB"},
+		{name: "[]int (non-byte slice)", goType: reflect.TypeOf([]int{}), mysql: "TEXT", postgres: "TEXT", sqlite: "TEXT"},
+		{name: "struct", goType: reflect.TypeOf(customStruct{}), mysql: "TEXT", postgres: "TEXT", sqlite: "TEXT"},
+		{name: "map", goType: reflect.TypeOf(map[string]int{}), mysql: "TEXT", postgres: "TEXT", sqlite: "TEXT"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Equal(tt.mysql, defaultColType(tt.goType, "mysql"), "mysql")
+			s.Equal(tt.postgres, defaultColType(tt.goType, "postgres"), "postgres")
+			s.Equal(tt.sqlite, defaultColType(tt.goType, "sqlite"), "sqlite")
+		})
+	}
+}
+
+func (s *DDLSsuite) TestDefaultForMissingGoType() {
+	s.Equal("TEXT", defaultForMissingGoType("mysql"))
+	s.Equal("TEXT", defaultForMissingGoType("postgres"))
+	s.Equal("TEXT", defaultForMissingGoType("sqlite"))
+	s.Equal("TEXT", defaultForMissingGoType("oracle"))
+}
+
+func (s *DDLSsuite) TestQuoteSQLString() {
+	tests := []struct {
+		name  string
+		in    string
+		quote rune
+		want  string
+	}{
+		{name: "plain double", in: "hello", quote: '"', want: `"hello"`},
+		{name: "plain backtick", in: "hello", quote: '`', want: "`hello`"},
+		{name: "interior double quotes", in: `say "hi"`, quote: '"', want: `"say ""hi"""`},
+		{name: "interior backticks", in: "a`b", quote: '`', want: "`a``b`"},
+		{name: "empty", in: "", quote: '"', want: `""`},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			s.Equal(tt.want, quoteSQLString(tt.in, tt.quote))
 		})
 	}
 }
