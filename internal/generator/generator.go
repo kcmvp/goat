@@ -42,8 +42,8 @@ type ModelInfo struct {
 }
 
 // FieldInfo holds parsed struct field information.
-// GoType / Constraints / Meta / Comment / DDLIndex are primarily used by `strsql schema dump`;
-// `strsql gen` only reads Name / Column / Index.
+// GoType / Constraints / Meta / Comment / DDLIndex are primarily used by `strsch schema dump`;
+// `strsch gen` only reads Name / Column / Index.
 type FieldInfo struct {
 	Name             string
 	Column           string
@@ -76,7 +76,7 @@ func parseTag(tag string, targetTagName string) string {
 }
 
 // parseDDLTag parses the comma-separated list from `ddl:"..."` tag.
-// Pure structural DDL semantics only (8 options minimal set), per generator.md §1.2.
+// Pure structural DDL semantics only (8 options minimal set), per README.md §1.2.
 // Automatically derives FieldConstraints (MaxLength/Precision/Scale) + AttributeMeta.
 //
 // Unknown tokens are silently ignored (fail-soft, no panic).
@@ -305,7 +305,7 @@ func typesTypeToReflect(t types.Type) reflect.Type {
 // treating consecutive uppercase ASCII letters as a single abbreviation/acronym segment.
 // This avoids the classic CustomerID → customer_i_d bug of naive per-rune split.
 //
-// Coverage (see generator.md §2.1):
+// Coverage (see README.md §2.1):
 //
 //	CustomerID      → customer_id
 //	HTTPClientIP    → http_client_ip
@@ -374,7 +374,7 @@ func toSnakeCase(name string) string {
 }
 
 // goTypeIsJSONCandidate reports whether the given Go reflect.Type should be treated as
-// a JSON-marshalled column by default (rule 6 of generator.md §2).
+// a JSON-marshalled column by default (rule 6 of README.md §2).
 // Returns true for named/anonymous structs, maps, interfaces; false for 14 core
 // Number types + string + bool + time.Time + []byte.
 func goTypeIsJSONCandidate(t reflect.Type) bool {
@@ -414,7 +414,7 @@ func goTypeIsJSONCandidate(t reflect.Type) bool {
 	return false
 }
 
-// applyDefaultsToModel applies the 9 default rules (generator.md §2) to a freshly parsed ModelInfo,
+// applyDefaultsToModel applies the 9 default rules (README.md §2) to a freshly parsed ModelInfo,
 // mutating the fields' Column / Meta / Constraints / DDLIndex in place.
 // Default rules never override an explicitly-set value coming from db/ddl/comment tags:
 // explicit user intent always wins.
@@ -496,8 +496,8 @@ func applyDefaultsToModel(m *ModelInfo) {
 }
 
 // ParseModels parses Go files under the given directory and finds structs that implement entity.Entity.
-// Tag contract (fixed, not configurable): db / ddl / comment (see generator.md §1).
-// Default rules (generator.md §2) are applied to each model after tag parsing: explicit user intent
+// Tag contract (fixed, not configurable): db / ddl / comment (see README.md §1).
+// Default rules (README.md §2) are applied to each model after tag parsing: explicit user intent
 // (db/ddl/comment tags) always wins over defaults.
 func ParseModels(dir string) ([]ModelInfo, string, error) {
 	cfg := &packages.Config{
@@ -707,11 +707,11 @@ func GenerateSchema(dir string, pkgName string, models []ModelInfo) error {
 	formatted, err := format.Source(buf.Bytes())
 	if err != nil {
 		// If formatting fails, still write the raw output for easier debugging.
-		outPath := filepath.Join(dir, "strsql_gen.go")
+		outPath := filepath.Join(dir, "strsch_gen.go")
 		_ = os.WriteFile(outPath, buf.Bytes(), 0644)
 		return fmt.Errorf("failed to format generated code: %w", err)
 	}
 
-	outPath := filepath.Join(dir, "strsql_gen.go")
+	outPath := filepath.Join(dir, "strsch_gen.go")
 	return os.WriteFile(outPath, formatted, 0644)
 }

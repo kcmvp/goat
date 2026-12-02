@@ -12,9 +12,9 @@ import (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "strsql",
-	Short: "strsql is a type-safe SQL builder and ORM generator",
-	Long: `strsql generates strictly typed SQL mapping code and schema DDL for your Go structs.
+	Use:   "strsch",
+	Short: "strsch is a type-safe SQL builder and ORM generator",
+	Long: `strsch generates strictly typed SQL mapping code and schema DDL for your Go structs.
 Entity struct tags (db / ddl / comment) are the single source of truth (SSOT).`,
 }
 
@@ -23,7 +23,7 @@ var genCmd = &cobra.Command{
 	Short: "Generate schema mapping code for structs in the specified directory",
 	Long: `Parse Go files in the given directory (default is current directory), 
 find all Entity structs (implement entity.Entity interface or have a TableName() method), 
-and generate strsql_gen.go containing type-safe Attribute/Ref mappings.
+and generate strsch_gen.go containing type-safe Attribute/Ref mappings.
 
 Tag contract (fixed, not configurable):
   db:"column_name"       Column name (snake_case)
@@ -50,7 +50,7 @@ Tag contract (fixed, not configurable):
 			log.Fatalf("Failed to generate code: %v", err)
 		}
 
-		log.Printf("Successfully generated strsql_gen.go in %s\n", dir)
+		log.Printf("Successfully generated strsch_gen.go in %s\n", dir)
 	},
 }
 

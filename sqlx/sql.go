@@ -304,12 +304,12 @@ func (tx *Tx) QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error
 	return rawQueryContext(ctx, tx.Session(), b)
 }
 
-// QueryRowsContext builds SQL from the DSL builder and returns strsql rows.
+// QueryRowsContext builds SQL from the DSL builder and returns rows.
 func (tx *Tx) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, tx.Session(), b)
 }
 
-// QueryRowContext builds SQL from the DSL builder and returns a single strsql row.
+// QueryRowContext builds SQL from the DSL builder and returns a single row.
 func (tx *Tx) QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, tx.Session(), b)
 }
@@ -349,12 +349,12 @@ func QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error) {
 	return rawQueryContext(ctx, MustSessionFromContext(ctx), b)
 }
 
-// QueryRowsContext executes a DSL builder using the session stored in ctx and returns strsql rows.
+// QueryRowsContext executes a DSL builder using the session stored in ctx and returns rows.
 func QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, MustSessionFromContext(ctx), b)
 }
 
-// QueryRowContext executes a DSL builder using the session stored in ctx and returns one strsql row.
+// QueryRowContext executes a DSL builder using the session stored in ctx and returns one row.
 func QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, MustSessionFromContext(ctx), b)
 }

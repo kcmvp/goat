@@ -58,7 +58,7 @@ func (s *AttributeMetaSuite) TestAttributeMetaRegisterOf() {
 			_, ok = dsl.AttributeMetaOf[models.Product](models.ProductSch.Price)
 			requireTrue(s.T(), !ok, "Price should miss")
 
-			// OrderSch.ID is registered by strsql_gen.go init() as PK (default rule).
+			// OrderSch.ID is registered by strsch_gen.go init() as PK (default rule).
 			// So AttributeMetaOf MUST hit here; verify that the init()-registered value
 			// carries IsPrimaryKey=true and does NOT leak IsUnique.
 			orderIDMeta, ok := dsl.AttributeMetaOf[models.Order](models.OrderSch.ID)
@@ -77,7 +77,7 @@ func (s *AttributeMetaSuite) TestAttributeMetaPrimaryKeysOf() {
 	}
 	for _, tt := range tests {
 		s.Run(tt.name, func() {
-			// OrderSch.ID is registered as PK by init() of strsql_gen.go.
+			// OrderSch.ID is registered as PK by init() of strsch_gen.go.
 			// Verify PrimaryKeysOf sees it without any explicit Register call.
 			pks := dsl.PrimaryKeysOf[models.Order]()
 			requireTrue(s.T(), len(pks) == 1, "expected 1 PK for Order (auto-registered), got %d", len(pks))
@@ -126,7 +126,7 @@ func (s *AttributeMetaSuite) TestAttributeMetaUniqueAttrsOf() {
 
 			// OrderItem only has ID auto-registered as PK (not UNIQUE).
 			// UniqueAttrsOf therefore returns 0 for OrderItem in absence of any
-			// explicit ddl:"unique" tag, which matches generator.md §1.2 defaults.
+			// explicit ddl:"unique" tag, which matches README.md §1.2 defaults.
 			none := dsl.UniqueAttrsOf[models.OrderItem]()
 			requireTrue(s.T(), len(none) == 0, "expected 0 unique for OrderItem (ID marked PK not Unique), got %d", len(none))
 		})

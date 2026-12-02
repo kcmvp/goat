@@ -49,7 +49,7 @@ func (s *GeneratorSuite) TestGenerateSchemaUsesSharedEntityTypeCache() {
 	})
 	s.Require().NoError(err)
 
-	got, err := os.ReadFile(filepath.Join(dir, "strsql_gen.go"))
+	got, err := os.ReadFile(filepath.Join(dir, "strsch_gen.go"))
 	s.Require().NoError(err)
 
 	content := string(got)
@@ -93,8 +93,8 @@ func (s *GeneratorSuite) TestGenerateSchemaWithDDLDefaults() {
 
 	dir := s.T().TempDir()
 	s.Require().NoError(GenerateSchema(dir, pkgName, models))
-	got, err := os.ReadFile(filepath.Join(dir, "strsql_gen.go"))
-	s.Require().NoError(err, "ReadFile strsql_gen.go")
+	got, err := os.ReadFile(filepath.Join(dir, "strsch_gen.go"))
+	s.Require().NoError(err, "ReadFile strsch_gen.go")
 
 	tests := []struct {
 		name               string
@@ -107,14 +107,14 @@ func (s *GeneratorSuite) TestGenerateSchemaWithDDLDefaults() {
 		{
 			name: "registers L1 constraints without cyclic goat imports",
 			contains: []string{
-				`var _strsqlGenValidatorSentinel = validator.FieldConstraints{}`,
+				`var _strschGenValidatorSentinel = validator.FieldConstraints{}`,
 				`dsl.RegisterAttributeMeta[Product](`,
 				`dsl.RegisterAttributeMeta[Order](`,
 				`dsl.RegisterAttributeMeta[OrderItem](`,
-				`_strsqlGenProvider["Product|Name"] = validator.FieldConstraints{Required: true}`,
-				`_strsqlGenProvider["Order|CustomerID"] = validator.FieldConstraints{Required: true}`,
-				`_strsqlGenProvider["OrderItem|Quantity"] = validator.FieldConstraints{Required: true}`,
-				`validator.SetGlobalConstraintProvider(_strsqlGenProvider)`,
+				`_strschGenProvider["Product|Name"] = validator.FieldConstraints{Required: true}`,
+				`_strschGenProvider["Order|CustomerID"] = validator.FieldConstraints{Required: true}`,
+				`_strschGenProvider["OrderItem|Quantity"] = validator.FieldConstraints{Required: true}`,
+				`validator.SetGlobalConstraintProvider(_strschGenProvider)`,
 			},
 			wantRequired:       14,
 			wantRegisterMeta:   3,
@@ -164,7 +164,7 @@ func assertContainsAll(t *testing.T, content string, needles ...string) {
 	t.Helper()
 	for _, n := range needles {
 		if !strings.Contains(content, n) {
-			t.Fatalf("generated strsql_gen.go missing expected fragment: %s\n--- content tail ---\n%s", n, tail(content, 1500))
+			t.Fatalf("generated strsch_gen.go missing expected fragment: %s\n--- content tail ---\n%s", n, tail(content, 1500))
 		}
 	}
 }
