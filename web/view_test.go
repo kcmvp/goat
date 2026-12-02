@@ -580,7 +580,7 @@ func (s *ViewSuite) TestViewForWithValidators() {
 	}
 }
 
-func (s *ViewSuite) TestViewForWithoutValidators() {
+func (s *ViewSuite) TestViewForEraseInherited() {
 	useProvider(s.T(), validator.MapConstraintProvider{
 		"Product|Name": {Required: true, MaxLength: 3},
 	})
@@ -588,7 +588,7 @@ func (s *ViewSuite) TestViewForWithoutValidators() {
 	tests := []struct {
 		name string
 	}{
-		{name: "WithoutValidators strips L1 constraints for one attr"},
+		{name: "EraseInherited drops the L1 constraints of one attr but keeps explicit L2"},
 	}
 	for _, tt := range tests {
 		s.Run(tt.name, func() {
@@ -597,9 +597,45 @@ func (s *ViewSuite) TestViewForWithoutValidators() {
 			_, ok := ve.Fields["name"]
 			s.Require().True(ok, "strict errors = %v, want name (max_length)", ve.Fields)
 
-			stripped := ViewFor[models.Product](WithoutValidators[models.Product](models.ProductSch.Name))
-			res := stripped.Validate(`{"name":"toolong"}`)
-			s.Require().False(res.IsError(), "stripped validators still rejected name: %v", res.Error())
+			erased := ViewFor[models.Product](EraseInherited[models.Product](models.ProductSch.Name))
+			res := erased.Validate(`{"name":"toolong"}`)
+			s.Require().False(res.IsError(), "erased validators still rejected name: %v", res.Error())
+
+			// Only L1 is dropped: an explicit L2 validator still applies.
+			withL2 := ViewFor[models.Product](
+				WithValidators[models.Product, string](
+					EraseInherited[models.Product](models.ProductSch.Name),
+					validator.Email(),
+				),
+			)
+			ve2 := mustValidateError(s.T(), withL2.Validate(`{"name":"toolong"}`))
+			s.Require().Contains(ve2.Fields["name"].Error(), "not valid email")
+		})
+	}
+}
+
+func (s *ViewSuite) TestViewForEraseInheritedByName() {
+	useProvider(s.T(), validator.MapConstraintProvider{
+		"Product|Name": {MaxLength: 3, Precision: 4, Scale: 2},
+	})
+
+	tests := []struct {
+		name string
+	}{
+		{name: "erasing only the inherited max_length keeps the inherited decimal constraint"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			v := ViewFor[models.Product](
+				EraseInherited[models.Product](models.ProductSch.Name, validator.MaxLength(0)),
+			)
+			// max_length is gone, but decimal_string still rejects too many integer digits.
+			ve := mustValidateError(s.T(), v.Validate(`{"name":"12345.6"}`))
+			s.Require().Contains(ve.Fields["name"].Error(), "decimal")
+
+			// A short value with a valid scale passes now that max_length is erased.
+			res := v.Validate(`{"name":"1.23"}`)
+			s.Require().False(res.IsError(), "unexpected error %v", res.Error())
 		})
 	}
 }
@@ -906,8 +942,8 @@ func (s *FieldSuite) TestAttrFieldDuplicateValidatorNamePanics() {
 			},
 		},
 		{
-			name: "duplicate max_length after WithoutAllValidators panics",
-			want: "call WithoutAllValidators() to clear them all",
+			name: "duplicate max_length tells the caller how to erase the inherited layer",
+			want: "call EraseInherited() to drop the constraints inherited from the model",
 			fn: func() {
 				AttrField[models.Order, string](models.OrderSch.CustomerID, validator.MaxLength(10))
 			},
@@ -985,27 +1021,220 @@ func (s *FieldSuite) TestAttrFieldRequiredOverridesL1Optional() {
 	}
 }
 
-func (s *FieldSuite) TestFieldWithoutAllValidatorsIsImmutable() {
+func (s *FieldSuite) TestFieldEraseInheritedIsImmutable() {
+	useProvider(s.T(), validator.MapConstraintProvider{
+		"Product|Name": {MaxLength: 5},
+	})
+
 	tests := []struct {
 		name string
 	}{
-		{name: "WithoutAllValidators clears validators without mutating the source"},
+		{name: "EraseInherited drops only the L1 layer, without mutating the source"},
 	}
 	for _, tt := range tests {
 		s.Run(tt.name, func() {
-			a := Field[string]("Nick", validator.MinLength(2), validator.MaxLength(10))
-			s.Require().Len(a.ValidatorNames(), 2)
+			a := AttrField[models.Product, string](models.ProductSch.Name, validator.Email())
+			s.Require().Equal([]string{"max_length", "email"}, a.ValidatorNames())
 
-			b := a.WithoutAllValidators()
-			s.Require().Len(b.ValidatorNames(), 0)
-			// C-7-4: the source field keeps its validators untouched.
-			s.Require().Len(a.ValidatorNames(), 2, "source len(ValidatorNames) = %d, want 2 (immutable)", len(a.ValidatorNames()))
+			b := a.EraseInherited()
+			// The inherited max_length is gone; the explicit email stays.
+			s.Require().Equal([]string{"email"}, b.ValidatorNames())
+			// C-7-4: the source field keeps its inherited validator untouched.
+			s.Require().Equal([]string{"max_length", "email"}, a.ValidatorNames())
 
-			// C-7-3 end-to-end: wipe then re-declare explicitly.
-			c := a.WithoutAllValidators().Required().WithValidatorsOf(validator.MinLength(8), validator.MaxLength(50))
-			s.Require().Equal([]string{"min_length", "max_length"}, c.ValidatorNames())
+			// With the inherited layer erased, its name can be re-declared freely.
+			c := a.EraseInherited().WithValidatorsOf(validator.MaxLength(50))
+			s.Require().Equal([]string{"email", "max_length"}, c.ValidatorNames())
 		})
 	}
+}
+
+func (s *FieldSuite) TestFieldEraseInheritedClearsWholeLayerThenAdds() {
+	useProvider(s.T(), validator.MapConstraintProvider{
+		// Two inherited validators at once: max_length and decimal_string.
+		"Product|Name": {MaxLength: 5, Precision: 4, Scale: 2},
+	})
+
+	tests := []struct {
+		name string
+	}{
+		{name: "EraseInherited clears every inherited validator, freeing the field for new ones"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			a := AttrField[models.Product, string](models.ProductSch.Name)
+			s.Require().Equal([]string{"max_length", "decimal_string"}, a.ValidatorNames())
+
+			// The whole L1 layer goes in one call, leaving the field with no validator.
+			b := a.EraseInherited()
+			s.Require().Empty(b.ValidatorNames())
+
+			// With L1 gone, brand-new validators can be attached; none of the old ones remain.
+			c := b.WithValidatorsOf(validator.UUID(), validator.MinLength(3))
+			s.Require().Equal([]string{"uuid", "min_length"}, c.ValidatorNames())
+		})
+	}
+}
+
+func (s *FieldSuite) TestFieldEraseInheritedTargetsByName() {
+	useProvider(s.T(), validator.MapConstraintProvider{
+		"Product|Name": {MaxLength: 5, Precision: 4, Scale: 2},
+	})
+
+	tests := []struct {
+		name  string
+		erase []validator.Validator[string]
+		want  []string
+	}{
+		{
+			name:  "erasing one inherited validator keeps the rest",
+			erase: []validator.Validator[string]{validator.MaxLength(0)},
+			want:  []string{"decimal_string"},
+		},
+		{
+			name:  "erasing every inherited validator by name leaves none",
+			erase: []validator.Validator[string]{validator.MaxLength(0), validator.DecimalString(0, 0)},
+			want:  []string{},
+		},
+		{
+			name:  "erasing a validator that was never inherited is a no-op",
+			erase: []validator.Validator[string]{validator.UUID()},
+			want:  []string{"max_length", "decimal_string"},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			a := AttrField[models.Product, string](models.ProductSch.Name)
+			s.Require().Equal([]string{"max_length", "decimal_string"}, a.ValidatorNames())
+
+			b := a.EraseInherited(tt.erase...)
+			s.Require().Equal(tt.want, b.ValidatorNames())
+			// C-7-4: the source field is never mutated.
+			s.Require().Equal([]string{"max_length", "decimal_string"}, a.ValidatorNames())
+		})
+	}
+}
+
+func (s *FieldSuite) TestEraseInheritedRejectsNamelessTarget() {
+	tests := []struct {
+		name string
+		fn   func()
+	}{
+		{name: "a target without a validator name panics", fn: func() {
+			EraseInherited[models.Product](models.ProductSch.Name, 42)
+		}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			assertPanics(s.T(), "has no validator name to erase", tt.fn)
+		})
+	}
+}
+
+func (s *FieldSuite) TestFieldEraseInheritedIsNoopForViewOnlyField() {
+	tests := []struct {
+		name string
+	}{
+		{name: "a view-only field inherits nothing, so EraseInherited is a no-op"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			a := Field[string]("Nick", validator.MinLength(2))
+			s.Require().Equal([]string{"min_length"}, a.EraseInherited().ValidatorNames())
+		})
+	}
+}
+
+func (s *FieldSuite) TestAttrFieldInheritedMaxLengthOnNonStringPanics() {
+	useProvider(s.T(), validator.MapConstraintProvider{
+		"Order|Status": {MaxLength: 10},
+	})
+
+	tests := []struct {
+		name string
+		fn   func()
+	}{
+		{name: "max_length declared for an int field panics", fn: func() {
+			AttrField[models.Order, int](models.OrderSch.Status)
+		}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			assertPanics(s.T(), "does not match field type", tt.fn)
+		})
+	}
+}
+
+func (s *FieldSuite) TestInheritedValidatorsBindsByFieldType() {
+	tests := []struct {
+		name    string
+		fc      validator.FieldConstraints
+		typ     string
+		wantErr string
+		checked bool
+	}{
+		{name: "no constraint yields no validator"},
+		{name: "string decimal", fc: validator.FieldConstraints{Precision: 6, Scale: 2}, typ: "string", checked: true},
+		{name: "float32 decimal", fc: validator.FieldConstraints{Precision: 6, Scale: 2}, typ: "float32", checked: true},
+		{name: "float64 decimal", fc: validator.FieldConstraints{Precision: 6, Scale: 2}, typ: "float64", checked: true},
+		{name: "unsupported decimal field panics", fc: validator.FieldConstraints{Precision: 6, Scale: 2}, typ: "int", wantErr: "unsupported field type"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			switch tt.typ {
+			case "string":
+				vs := inheritedValidators[string](tt.fc)
+				s.Require().Len(vs, 1)
+				s.Require().Equal("decimal_string", vs[0].Name())
+				s.Require().NoError(vs[0].Validate("1234.56"))
+				s.Require().Error(vs[0].Validate("123456.7"))
+			case "float32":
+				vs := inheritedValidators[float32](tt.fc)
+				s.Require().Len(vs, 1)
+				s.Require().Equal("decimal", vs[0].Name())
+				s.Require().NoError(vs[0].Validate(float32(123.45)))
+				s.Require().Error(vs[0].Validate(float32(12345.0)))
+			case "float64":
+				vs := inheritedValidators[float64](tt.fc)
+				s.Require().Len(vs, 1)
+				s.Require().Equal("decimal", vs[0].Name())
+				s.Require().NoError(vs[0].Validate(1234.56))
+				s.Require().Error(vs[0].Validate(123456.7))
+			case "int":
+				assertPanics(s.T(), tt.wantErr, func() {
+					inheritedValidators[int](tt.fc)
+				})
+			default:
+				s.Require().Empty(inheritedValidators[string](tt.fc))
+				s.Require().Empty(inheritedValidators[int](tt.fc))
+			}
+			_ = tt.checked
+		})
+	}
+}
+
+func (s *FieldSuite) TestToValidatorsVariants() {
+	tests := []struct {
+		name string
+		vfs  []any
+		want []string
+	}{
+		{name: "named validator keeps its name", vfs: []any{validator.Email()}, want: []string{"email"}},
+		{name: "anonymous ValidateFunc has no name", vfs: []any{validator.ValidateFunc[string](func(string) error { return nil })}, want: []string{""}},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			got := toValidators[string](tt.vfs...)
+			s.Require().Len(got, 1)
+			s.Require().Equal(tt.want[0], got[0].Name())
+		})
+	}
+
+	s.Run("unsupported validator panics", func() {
+		assertPanics(s.T(), "unsupported validator", func() {
+			toValidators[string]("not-a-validator")
+		})
+	})
 }
 
 func (s *FieldSuite) TestFieldWithValidatorsOfDedupPanics() {

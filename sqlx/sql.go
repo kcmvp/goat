@@ -43,6 +43,13 @@ type Session struct {
 	validationDisabled bool
 }
 
+// runner is the minimal Exec/Query surface shared by *sql.DB and *sql.Tx.
+type runner interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // SetValidationEnabled toggles the automatic PO.Validate hook for Save on this session.
 func (s *Session) SetValidationEnabled(enabled bool) {
 	if s == nil {
@@ -85,26 +92,6 @@ func (db *DB) SetValidationEnabled(enabled bool) {
 		return
 	}
 	db.validationDisabled = !enabled
-}
-
-// Open opens a standard sql.DB and binds dialect metadata inferred from driverName.
-func Open(driverName, dsn string) (*DB, error) {
-	raw, err := sql.Open(driverName, dsn)
-	if err != nil {
-		return nil, err
-	}
-	return wrapDB(raw, driverName, DetectDialect(driverName)), nil
-}
-
-func wrapDB(raw *sql.DB, driverName string, dialect persistent.Dialect) *DB {
-	if raw == nil {
-		panic("Fail-Fast: sqlx DB requires a non-nil *sql.DB")
-	}
-	return &DB{
-		raw:        raw,
-		dialect:    dialect,
-		driverName: driverName,
-	}
 }
 
 // Raw returns the underlying *sql.DB.
@@ -239,6 +226,25 @@ func (db *DB) QueryRowContext(ctx context.Context, b dsl.Builder) (*record.Value
 	return queryRowContext(ctx, db.Session(), b)
 }
 
+// SaveContext inserts a single PO against the wrapped DB.
+func (db *DB) SaveContext(ctx context.Context, po insertPO) (sql.Result, error) {
+	return saveContext(ctx, db.Session(), po)
+}
+
+// SaveAllContext inserts one or more POs in a single statement against the wrapped DB.
+func (db *DB) SaveAllContext(ctx context.Context, pos ...insertPO) (sql.Result, error) {
+	return saveAllContext(ctx, db.Session(), pos...)
+}
+
+// Open opens a standard sql.DB and binds dialect metadata inferred from driverName.
+func Open(driverName, dsn string) (*DB, error) {
+	raw, err := sql.Open(driverName, dsn)
+	if err != nil {
+		return nil, err
+	}
+	return wrapDB(raw, driverName, DetectDialect(driverName)), nil
+}
+
 // Tx wraps *sql.Tx and carries dialect metadata for DSL execution.
 type Tx struct {
 	raw        *sql.Tx
@@ -304,17 +310,25 @@ func (tx *Tx) QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error
 	return rawQueryContext(ctx, tx.Session(), b)
 }
 
-// QueryRowsContext builds SQL from the DSL builder and returns strsql rows.
+// QueryRowsContext builds SQL from the DSL builder and returns rows.
 func (tx *Tx) QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, tx.Session(), b)
 }
 
-// QueryRowContext builds SQL from the DSL builder and returns a single strsql row.
+// QueryRowContext builds SQL from the DSL builder and returns a single row.
 func (tx *Tx) QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, tx.Session(), b)
 }
 
-type sessionKey struct{}
+// SaveContext inserts a single PO against the wrapped Tx.
+func (tx *Tx) SaveContext(ctx context.Context, po insertPO) (sql.Result, error) {
+	return saveContext(ctx, tx.Session(), po)
+}
+
+// SaveAllContext inserts one or more POs in a single statement against the wrapped Tx.
+func (tx *Tx) SaveAllContext(ctx context.Context, pos ...insertPO) (sql.Result, error) {
+	return saveAllContext(ctx, tx.Session(), pos...)
+}
 
 // WithSession injects a dialect-aware execution session into the context.
 func WithSession(ctx context.Context, session *Session) context.Context {
@@ -349,32 +363,56 @@ func QueryContext(ctx context.Context, b dsl.Builder) (*sql.Rows, error) {
 	return rawQueryContext(ctx, MustSessionFromContext(ctx), b)
 }
 
-// QueryRowsContext executes a DSL builder using the session stored in ctx and returns strsql rows.
+// QueryRowsContext executes a DSL builder using the session stored in ctx and returns rows.
 func QueryRowsContext(ctx context.Context, b dsl.Builder) ([]*record.ValueRecord, error) {
 	return queryRowsContext(ctx, MustSessionFromContext(ctx), b)
 }
 
-// QueryRowContext executes a DSL builder using the session stored in ctx and returns one strsql row.
+// QueryRowContext executes a DSL builder using the session stored in ctx and returns one row.
 func QueryRowContext(ctx context.Context, b dsl.Builder) (*record.ValueRecord, error) {
 	return queryRowContext(ctx, MustSessionFromContext(ctx), b)
 }
 
-type runner interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+// SaveContext inserts a single PO using the session stored in ctx.
+func SaveContext(ctx context.Context, po insertPO) (sql.Result, error) {
+	return saveContext(ctx, MustSessionFromContext(ctx), po)
 }
 
+// SaveAllContext inserts one or more POs in a single statement using the session stored in ctx.
+func SaveAllContext(ctx context.Context, pos ...insertPO) (sql.Result, error) {
+	return saveAllContext(ctx, MustSessionFromContext(ctx), pos...)
+}
+
+// Unexported helpers.
+
+// wrapDB builds a DB from an existing *sql.DB, panicking on a nil handle.
+func wrapDB(raw *sql.DB, driverName string, dialect persistent.Dialect) *DB {
+	if raw == nil {
+		panic("Fail-Fast: sqlx DB requires a non-nil *sql.DB")
+	}
+	return &DB{
+		raw:        raw,
+		dialect:    dialect,
+		driverName: driverName,
+	}
+}
+
+// sessionKey is the context key under which the execution session is stored.
+type sessionKey struct{}
+
+// execContext builds SQL from b and executes it through the session's runner.
 func execContext(ctx context.Context, session *Session, b dsl.Builder) (sql.Result, error) {
 	query, args := build(session, b)
 	return session.runner.ExecContext(ctx, query, args...)
 }
 
+// rawQueryContext builds SQL from b and returns the raw *sql.Rows.
 func rawQueryContext(ctx context.Context, session *Session, b dsl.Builder) (*sql.Rows, error) {
 	query, args := build(session, b)
 	return session.runner.QueryContext(ctx, query, args...)
 }
 
+// queryRowsContext runs b and materializes every returned row into a value-only record.
 func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ []*record.ValueRecord, err error) {
 	cols, ok := dsl.Cols(b)
 	if !ok {
@@ -393,6 +431,7 @@ func queryRowsContext(ctx context.Context, session *Session, b dsl.Builder) (_ [
 	return recordsFromRow(adapterpkg.Wrap(rows), specs)
 }
 
+// queryRowContext runs b and materializes exactly one row into a value-only record.
 func queryRowContext(ctx context.Context, session *Session, b dsl.Builder) (*record.ValueRecord, error) {
 	cols, ok := dsl.Cols(b)
 	if !ok {
@@ -481,6 +520,7 @@ func recordFromRow(r adapterpkg.Row, specs []record.ColSpec) (*record.ValueRecor
 	return recs[0], nil
 }
 
+// toColSpecs adapts the DSL selected columns to record.ColSpec.
 func toColSpecs(cols []dsl.SelectCol) ([]record.ColSpec, error) {
 	out := make([]record.ColSpec, len(cols))
 	for i, c := range cols {
@@ -493,6 +533,7 @@ func toColSpecs(cols []dsl.SelectCol) ([]record.ColSpec, error) {
 	return out, nil
 }
 
+// build renders b, applying the dialect-specific placeholder rewrite when needed.
 func build(session *Session, b dsl.Builder) (string, []any) {
 	if session == nil {
 		return b.Build()
@@ -516,6 +557,9 @@ func build(session *Session, b dsl.Builder) (string, []any) {
 	return query, args
 }
 
+// rewritePostgresPlaceholders rewrites '?' placeholders to $1, $2, ... while
+// skipping string literals, quoted identifiers, comments and dollar-quoted
+// regions.
 func rewritePostgresPlaceholders(query string) string {
 	if strings.IndexByte(query, '?') < 0 {
 		return query
@@ -648,4 +692,166 @@ func rewritePostgresPlaceholders(query string) string {
 	}
 
 	return b.String()
+}
+
+// insertPO is the minimal surface the Save family needs from a PO: its table
+// and the present fields to insert.
+type insertPO interface {
+	Table() string
+	fieldsForInsert() ([]poField, error)
+}
+
+// saveContext validates po (unless disabled) and inserts it through the session's runner.
+func saveContext(ctx context.Context, session *Session, po insertPO) (sql.Result, error) {
+	if session == nil {
+		return nil, fmt.Errorf("sqlx: session is nil")
+	}
+	if po == nil {
+		return nil, fmt.Errorf("sqlx: PO is nil")
+	}
+	if err := validateForSave(session, po); err != nil {
+		return nil, err
+	}
+	query, args, err := buildInsert(session.Dialect(), po)
+	if err != nil {
+		return nil, err
+	}
+	return session.runner.ExecContext(ctx, query, args...)
+}
+
+// saveAllContext validates every PO (unless disabled) and inserts them in a single statement.
+func saveAllContext(ctx context.Context, session *Session, pos ...insertPO) (sql.Result, error) {
+	if session == nil {
+		return nil, fmt.Errorf("sqlx: session is nil")
+	}
+	for _, po := range pos {
+		if po == nil {
+			continue
+		}
+		if err := validateForSave(session, po); err != nil {
+			return nil, err
+		}
+	}
+	query, args, err := buildInsertMany(session.Dialect(), pos...)
+	if err != nil {
+		return nil, err
+	}
+	return session.runner.ExecContext(ctx, query, args...)
+}
+
+// validateForSave runs the automatic PO.Validate hook before any SQL is built or
+// sent, unless the session has opted out via SetValidationEnabled(false).
+func validateForSave(session *Session, po insertPO) error {
+	if session.validationDisabled {
+		return nil
+	}
+	v, ok := po.(validatablePO)
+	if !ok {
+		return nil
+	}
+	return v.validate()
+}
+
+// buildInsert renders a single-row INSERT for po.
+func buildInsert(dialect persistent.Dialect, po insertPO) (string, []any, error) {
+	fields, err := po.fieldsForInsert()
+	if err != nil {
+		return "", nil, err
+	}
+
+	cols := make([]string, 0, len(fields))
+	args := make([]any, 0, len(fields))
+	ph := make([]string, 0, len(fields))
+
+	for _, f := range fields {
+		cols = append(cols, f.column)
+		args = append(args, f.val)
+		ph = append(ph, "?")
+	}
+
+	query := fmt.Sprintf(
+		"INSERT INTO %s (%s) VALUES (%s)",
+		po.Table(),
+		strings.Join(cols, ", "),
+		strings.Join(ph, ", "),
+	)
+
+	if dialect == persistent.PostgresDialect {
+		query = rewritePostgresPlaceholders(query)
+	}
+
+	return query, args, nil
+}
+
+// buildInsertMany renders a multi-row INSERT for pos, requiring identical tables
+// and exact column alignment.
+func buildInsertMany(dialect persistent.Dialect, pos ...insertPO) (string, []any, error) {
+	if len(pos) == 0 {
+		return "", nil, fmt.Errorf("sqlx: no PO provided for bulk insert")
+	}
+
+	first := pos[0]
+	if first == nil {
+		return "", nil, fmt.Errorf("sqlx: PO is nil")
+	}
+
+	fields, err := first.fieldsForInsert()
+	if err != nil {
+		return "", nil, err
+	}
+
+	table := first.Table()
+	if table == "" {
+		return "", nil, fmt.Errorf("sqlx: table must not be empty")
+	}
+
+	cols := make([]string, 0, len(fields))
+	args := make([]any, 0, len(fields)*len(pos))
+	rowPH := make([]string, 0, len(fields))
+	valuesPH := make([]string, 0, len(pos))
+
+	for _, f := range fields {
+		cols = append(cols, f.column)
+		rowPH = append(rowPH, "?")
+		args = append(args, f.val)
+	}
+	valuesPH = append(valuesPH, "("+strings.Join(rowPH, ", ")+")")
+
+	for i := 1; i < len(pos); i++ {
+		po := pos[i]
+		if po == nil {
+			return "", nil, fmt.Errorf("sqlx: PO is nil")
+		}
+		if po.Table() != table {
+			return "", nil, fmt.Errorf("sqlx: bulk insert requires same table: %s vs %s", table, po.Table())
+		}
+
+		rowFields, err := po.fieldsForInsert()
+		if err != nil {
+			return "", nil, err
+		}
+		if len(rowFields) != len(fields) {
+			return "", nil, fmt.Errorf("sqlx: bulk insert requires exact column alignment")
+		}
+		for j, f := range rowFields {
+			if f.column != fields[j].column {
+				return "", nil, fmt.Errorf("sqlx: bulk insert requires exact column alignment")
+			}
+			args = append(args, f.val)
+		}
+		valuesPH = append(valuesPH, "("+strings.Join(rowPH, ", ")+")")
+	}
+
+	query := fmt.Sprintf(
+		"INSERT INTO %s (%s) VALUES %s",
+		table,
+		strings.Join(cols, ", "),
+		strings.Join(valuesPH, ", "),
+	)
+
+	if dialect == persistent.PostgresDialect {
+		query = rewritePostgresPlaceholders(query)
+	}
+
+	return query, args, nil
 }

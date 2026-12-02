@@ -48,6 +48,10 @@ func TestPOSuite(t *testing.T) {
 	suite.Run(t, new(POSuite))
 }
 
+func (s *POSuite) SetupTest() {
+	sqlxStub.reset()
+}
+
 func (s *POSuite) TestPOFromMapBindsByNameAndBuildInsert() {
 	tests := []struct {
 		name      string
@@ -111,6 +115,29 @@ func (s *POSuite) TestPOFromRowStrictMissingIsError() {
 	}
 }
 
+func (s *POSuite) TestPOFromRowAcceptsLogicalNameAndColumn() {
+	tests := []struct {
+		name string
+		row  *record.ValueRecord
+	}{
+		{
+			name: "logical name",
+			row:  record.FromValues(map[string]any{"ID": "ORD-1"}),
+		},
+		{
+			name: "database column",
+			row:  record.FromValues(map[string]any{"id": "ORD-2"}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRow[models.Order](tt.row, models.OrderSch.ID)
+			s.Require().NoError(err)
+			s.Assert().NotNil(po)
+		})
+	}
+}
+
 func (s *POSuite) TestPOFromRecordResolvesLeafValuesAndBuildInsert() {
 	tests := []struct {
 		name      string
@@ -135,6 +162,27 @@ func (s *POSuite) TestPOFromRecordResolvesLeafValuesAndBuildInsert() {
 			s.Require().NoError(err)
 			s.Assert().Equal(tt.wantQuery, query)
 			s.Assert().Equal(tt.wantArgs, args)
+		})
+	}
+}
+
+func (s *POSuite) TestPOFromRecordUsesRegisteredAttributes() {
+	tests := []struct {
+		name string
+		rec  *record.ValueRecord
+	}{
+		{
+			name: "uses registered attributes when none are supplied",
+			rec:  record.FromValues(map[string]any{"id": "ORD-1"}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			po, err := POFromRecord[models.Order](tt.rec)
+			s.Require().NoError(err)
+			got, ok := po.Get(models.OrderSch.ID)
+			s.Require().True(ok)
+			s.Assert().Equal("ORD-1", got)
 		})
 	}
 }
@@ -214,6 +262,29 @@ func (s *POSuite) TestAssignmentsFromRecordBuildsUpdate() {
 				Build()
 			s.Assert().Equal(tt.wantQuery, query)
 			s.Assert().Equal(tt.wantArgs, args)
+		})
+	}
+}
+
+func (s *POSuite) TestAssignmentsFromRecordUsesRegisteredAttributes() {
+	tests := []struct {
+		name string
+		rec  *record.ValueRecord
+	}{
+		{
+			name: "uses registered attributes when none are supplied",
+			rec:  record.FromValues(map[string]any{"status": 2}),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			assignments, err := AssignmentsFromRecord[models.Order](tt.rec)
+			s.Require().NoError(err)
+			s.Require().Len(assignments, 1)
+			query, args := dsl.Update[models.Order]().Set(assignments...).
+				Where(dsl.Eq(models.OrderSch.ID, "ORD-1")).Build()
+			s.Assert().Equal("UPDATE orders SET status = ? WHERE id = ?", query)
+			s.Assert().Equal([]any{2, "ORD-1"}, args)
 		})
 	}
 }
@@ -397,6 +468,77 @@ func withValidateConstraints(t *testing.T, provider validator.MapConstraintProvi
 	t.Cleanup(func() { validator.SetGlobalConstraintProvider(nil) })
 }
 
+func (s *POSuite) TestInheritValidatorsCompilesDecimalTypes() {
+	tests := []struct {
+		name string
+		typ  reflect.Type
+		good any
+		bad  any
+	}{
+		{
+			name: "decimal string",
+			typ:  reflect.TypeOf(""),
+			good: "12.34",
+			bad:  "12.345",
+		},
+		{
+			name: "float32",
+			typ:  reflect.TypeOf(float32(0)),
+			good: float32(12.34),
+			bad:  float32(12.345),
+		},
+		{
+			name: "float64",
+			typ:  reflect.TypeOf(float64(0)),
+			good: float64(12.34),
+			bad:  float64(12.345),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), validator.MapConstraintProvider{
+				"poValidateModel|Amount": {Precision: 5, Scale: 2},
+			})
+			validators := inheritValidators("poValidateModel", "Amount", tt.typ)
+			s.Require().Len(validators, 1)
+			s.Assert().NoError(validators[0].fn(tt.good))
+			s.Assert().ErrorIs(validators[0].fn(tt.bad), validator.ErrDecimalPrecision)
+			s.Assert().ErrorIs(validators[0].fn(123), validator.ErrTypeMismatch)
+		})
+	}
+}
+
+func (s *POSuite) TestInheritValidatorsRejectsIncompatibleConstraints() {
+	tests := []struct {
+		name     string
+		provider validator.MapConstraintProvider
+		typ      reflect.Type
+	}{
+		{
+			name:     "max length on non-string",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {MaxLength: 5}},
+			typ:      reflect.TypeOf(1),
+		},
+		{
+			name:     "max length on nil type",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {MaxLength: 5}},
+		},
+		{
+			name:     "decimal on unsupported type",
+			provider: validator.MapConstraintProvider{"poValidateModel|Amount": {Precision: 5, Scale: 2}},
+			typ:      reflect.TypeOf(1),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			withValidateConstraints(s.T(), tt.provider)
+			s.Panics(func() {
+				inheritValidators("poValidateModel", "Amount", tt.typ)
+			})
+		})
+	}
+}
+
 func (s *POSuite) TestPOValidateProviderInjectedMaxLength() {
 	tests := []struct {
 		name       string
@@ -529,4 +671,170 @@ func (s *POSuite) TestSaveContextValidationDisabledReachesRunner() {
 			s.Assert().Equal(tt.wantExecCalled, runner.execCalledCount)
 		})
 	}
+}
+
+func (s *POSuite) TestSetByName() {
+	po, err := POFromMap[models.Order](map[string]any{
+		"ID":         "ORD-1",
+		"CustomerID": "C-1",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	// Set an existing field by Go name.
+	s.Require().NoError(po.SetByName("CustomerID", "C-2"))
+	val, ok := po.Get(models.OrderSch.CustomerID)
+	s.Require().True(ok)
+	s.Assert().Equal("C-2", val)
+
+	// Unknown field name returns error.
+	err = po.SetByName("NonExistent", "x")
+	s.Require().Error(err)
+	s.Assert().Contains(err.Error(), "field not allowed")
+
+	// Type mismatch returns error.
+	err = po.SetByName("CustomerID", 123)
+	s.Require().Error(err)
+	s.Assert().Contains(err.Error(), "type mismatch")
+}
+
+func (s *POSuite) TestOmit() {
+	po, err := POFromMap[models.Order](map[string]any{
+		"ID":         "ORD-1",
+		"CustomerID": "C-1",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	// Omit removes the field from the insert set.
+	s.Require().NoError(po.Omit(models.OrderSch.CustomerID))
+	_, ok := po.Get(models.OrderSch.CustomerID)
+	s.Assert().False(ok, "omitted field should not be present")
+
+	// After omit, buildInsert should only include ID.
+	query, args, err := buildInsert(persistent.MySQLDialect, po)
+	s.Require().NoError(err)
+	s.Assert().Equal("INSERT INTO orders (id) VALUES (?)", query)
+	s.Assert().Equal([]any{"ORD-1"}, args)
+}
+
+func (s *POSuite) TestNull() {
+	po, err := POFromMap[models.Order](map[string]any{
+		"ID":         "ORD-1",
+		"CustomerID": "C-1",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	// Null sets the field to nil (present but NULL).
+	s.Require().NoError(po.Null(models.OrderSch.CustomerID))
+	val, ok := po.Get(models.OrderSch.CustomerID)
+	s.Require().True(ok)
+	s.Assert().Nil(val)
+}
+
+func (s *POSuite) TestNilPOReceivers() {
+	tests := []struct {
+		name string
+	}{
+		{name: "nil receiver methods report errors or absence"},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			var po *PO[models.Order]
+			s.Assert().Error(po.Set(models.OrderSch.ID, "ORD-1"))
+			value, ok := po.Get(models.OrderSch.ID)
+			s.Assert().False(ok)
+			s.Assert().Nil(value)
+			s.Assert().Error(po.SetByName("ID", "ORD-1"))
+			s.Assert().Error(po.Omit(models.OrderSch.ID))
+			s.Assert().Error(po.Validate())
+			_, err := po.fieldsForInsert()
+			s.Assert().Error(err)
+		})
+	}
+}
+
+func (s *POSuite) TestSaveContextExecutesInsert() {
+	po, err := POFromMap[models.Order](map[string]any{
+		"ID":         "ORD-1",
+		"CustomerID": "C-1",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	runner := &fakeRunner{}
+	sess := &Session{dialect: persistent.MySQLDialect, runner: runner}
+	sess.SetValidationEnabled(false)
+	ctx := WithSession(context.Background(), sess)
+
+	result, err := SaveContext(ctx, po)
+	s.Require().NoError(err)
+	s.Assert().NotNil(result)
+	s.Assert().Equal("INSERT INTO orders (id, customer_id) VALUES (?, ?)", runner.query)
+	s.Assert().Equal([]any{"ORD-1", "C-1"}, runner.args)
+}
+
+func (s *POSuite) TestSaveAllContextBulkInsert() {
+	po1, err := POFromMap[models.Order](map[string]any{
+		"ID": "ORD-1", "CustomerID": "C-1",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	po2, err := POFromMap[models.Order](map[string]any{
+		"ID": "ORD-2", "CustomerID": "C-2",
+	}, models.OrderSch.ID, models.OrderSch.CustomerID)
+	s.Require().NoError(err)
+
+	runner := &fakeRunner{}
+	sess := &Session{dialect: persistent.MySQLDialect, runner: runner}
+	sess.SetValidationEnabled(false)
+	ctx := WithSession(context.Background(), sess)
+
+	result, err := SaveAllContext(ctx, po1, po2)
+	s.Require().NoError(err)
+	s.Assert().NotNil(result)
+	s.Assert().Equal("INSERT INTO orders (id, customer_id) VALUES (?, ?), (?, ?)", runner.query)
+	s.Assert().Equal([]any{"ORD-1", "C-1", "ORD-2", "C-2"}, runner.args)
+}
+
+// ---- DB / Tx save entry points --------------------------------------------
+// The stub driver and its fixtures (openStubDB / stubOrderPO) are shared with
+// SQLSuite and live in sql_test.go.
+
+func (s *POSuite) TestDBSaveContext() {
+	db := openStubDB(s.T())
+	db.SetValidationEnabled(false)
+
+	result, err := db.SaveContext(context.Background(), stubOrderPO(s.T(), "ORD-1", "C-1"))
+	s.Require().NoError(err)
+	s.Assert().NotNil(result)
+	s.Assert().Equal("INSERT INTO orders (id, customer_id) VALUES (?, ?)", sqlxStub.lastQuery)
+}
+
+func (s *POSuite) TestDBSaveAllContext() {
+	db := openStubDB(s.T())
+	db.SetValidationEnabled(false)
+
+	result, err := db.SaveAllContext(context.Background(),
+		stubOrderPO(s.T(), "ORD-1", "C-1"), stubOrderPO(s.T(), "ORD-2", "C-2"))
+	s.Require().NoError(err)
+	s.Assert().NotNil(result)
+	s.Assert().Equal("INSERT INTO orders (id, customer_id) VALUES (?, ?), (?, ?)", sqlxStub.lastQuery)
+}
+
+func (s *POSuite) TestTxSaveContext() {
+	db := openStubDB(s.T())
+	db.SetValidationEnabled(false)
+
+	tx, err := db.BeginTx(context.Background(), nil)
+	s.Require().NoError(err)
+
+	result, err := tx.SaveContext(context.Background(), stubOrderPO(s.T(), "ORD-1", "C-1"))
+	s.Require().NoError(err)
+	s.Assert().NotNil(result)
+	s.Assert().Equal("INSERT INTO orders (id, customer_id) VALUES (?, ?)", sqlxStub.lastQuery)
+	s.Require().NoError(tx.Commit())
+}
+
+func (s *POSuite) TestDBSessionNilReturnsNil() {
+	var db *DB
+	s.Nil(db.Session())
+	s.Equal(persistent.UnknownDialect, db.Dialect())
 }

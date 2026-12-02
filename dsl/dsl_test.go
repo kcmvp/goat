@@ -208,6 +208,80 @@ func (s *DSLSuite) TestSelectBuilder() {
 	}
 }
 
+func (s *DSLSuite) TestColumnMetadataAndSelectedColumns() {
+	tests := []struct {
+		name string
+		run  func()
+	}{
+		{
+			name: "attribute and bound reference expose metadata",
+			run: func() {
+				attr := models.OrderSch.ID
+				meta := attr.Mapping()
+				s.Assert().Equal("ID", meta.Name())
+				s.Assert().Equal("id", meta.Column())
+				s.Assert().Equal(reflect.TypeOf(""), meta.Type())
+
+				ref := models.OrderSch.As("o").CustomerID
+				s.Assert().Equal("CustomerID", ref.Name())
+				s.Assert().Equal("customer_id", ref.Column())
+				s.Assert().Equal(reflect.TypeOf(""), ref.Type())
+			},
+		},
+		{
+			name: "Cols returns a defensive copy of selected columns",
+			run: func() {
+				builder := dsl.Select[models.Order](models.OrderSch.ID, models.OrderSch.CustomerID)
+				cols, ok := dsl.Cols(builder)
+				s.Require().True(ok)
+				s.Require().Len(cols, 2)
+
+				cols[0] = models.OrderSch.Status
+				again, ok := dsl.Cols(builder)
+				s.Require().True(ok)
+				s.Assert().Equal(models.OrderSch.ID.SelectSQL(), again[0].SelectSQL())
+			},
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			tt.run()
+		})
+	}
+}
+
+func (s *DSLSuite) TestResultTypeForSelectableExpressions() {
+	o := models.OrderSch.As("o")
+	tests := []struct {
+		name string
+		col  dsl.SelectCol
+		want reflect.Type
+	}{
+		{
+			name: "attribute",
+			col:  models.OrderSch.ID,
+			want: reflect.TypeOf(""),
+		},
+		{
+			name: "bound reference",
+			col:  o.CustomerID,
+			want: reflect.TypeOf(""),
+		},
+		{
+			name: "aggregate",
+			col:  dsl.Count[models.Order](),
+			want: reflect.TypeOf(int64(0)),
+		},
+	}
+	for _, tt := range tests {
+		s.Run(tt.name, func() {
+			got, ok := dsl.ResultType(tt.col)
+			s.Require().True(ok)
+			s.Assert().Equal(tt.want, got)
+		})
+	}
+}
+
 func (s *DSLSuite) TestUpdateBuilder() {
 	tests := []struct {
 		name         string

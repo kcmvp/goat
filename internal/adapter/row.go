@@ -17,10 +17,6 @@ type Row interface {
 	Close() error
 }
 
-type wrappedRows struct {
-	*sql.Rows
-}
-
 func Wrap(r *sql.Rows) Row {
 	return &wrappedRows{Rows: r}
 }
@@ -34,4 +30,10 @@ func IsWrapped(r Row) bool {
 		return true
 	}
 	return false
+}
+
+// Unexported implementations.
+
+type wrappedRows struct {
+	*sql.Rows
 }

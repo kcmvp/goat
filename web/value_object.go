@@ -68,6 +68,8 @@ type ValueObject interface {
 	seal()
 }
 
+// Unexported implementations.
+
 var _ ValueObject = valueObject{}
 
 // valueObject is the private implementation of ValueObject, backed by internal.Data.
@@ -319,6 +321,8 @@ func (vo valueObject) MustBoolArray(name string) []bool {
 	}
 	return o.MustGet()
 }
+
+// Unexported helpers.
 
 // candidatePaths returns the lookup candidates for name, in priority order:
 //  1. name verbatim (internal JSON key path or already normalized);

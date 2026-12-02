@@ -12,8 +12,6 @@ import (
 	"github.com/kcmvp/goat/utils"
 )
 
-type sentinel struct{}
-
 type Record interface {
 	String(key string) mo.Option[string]
 	Int(key string) mo.Option[int]
@@ -82,97 +80,10 @@ type FieldSpec interface {
 	Optional() bool
 }
 
-type fieldSpec struct {
-	key         string
-	logicalName string
-	column      string
-	kind        FieldKind
-	typ         reflect.Type
-	optional    bool
-}
-
-func (f fieldSpec) Key() string         { return f.key }
-func (f fieldSpec) LogicalName() string { return f.logicalName }
-func (f fieldSpec) Column() string      { return f.column }
-func (f fieldSpec) Kind() FieldKind     { return f.kind }
-func (f fieldSpec) Type() reflect.Type  { return f.typ }
-func (f fieldSpec) Optional() bool      { return f.optional }
-
-func reflectKindToFieldKind(t reflect.Type) (FieldKind, bool) {
-	if t == nil {
-		return KindUnknown, false
-	}
-	switch t.Kind() {
-	case reflect.String:
-		return KindString, true
-	case reflect.Int:
-		return KindInt, true
-	case reflect.Int8:
-		return KindInt8, true
-	case reflect.Int16:
-		return KindInt16, true
-	case reflect.Int32:
-		return KindInt32, true
-	case reflect.Int64:
-		return KindInt64, true
-	case reflect.Uint:
-		return KindUint, true
-	case reflect.Uint8:
-		return KindUint8, true
-	case reflect.Uint16:
-		return KindUint16, true
-	case reflect.Uint32:
-		return KindUint32, true
-	case reflect.Uint64:
-		return KindUint64, true
-	case reflect.Float32:
-		return KindFloat32, true
-	case reflect.Float64:
-		return KindFloat64, true
-	case reflect.Bool:
-		return KindBool, true
-	case reflect.Slice:
-		if t.Elem().Kind() == reflect.Uint8 {
-			return KindBytes, true
-		}
-		return KindArray, true
-	case reflect.Struct:
-		if t == reflect.TypeOf(time.Time{}) {
-			return KindTime, true
-		}
-		return KindObject, true
-	case reflect.Map, reflect.Interface, reflect.Pointer:
-		return KindObject, true
-	}
-	return KindUnknown, false
-}
-
 type ValueRecord struct {
 	fields map[string]FieldSpec
 	values map[string]any
 	keys   []string
-}
-
-func (r *ValueRecord) _sealed() *sentinel { return nil }
-
-func (r *ValueRecord) resolve(key string) string {
-	if r == nil {
-		return key
-	}
-	if _, ok := r.fields[key]; ok {
-		return key
-	}
-	k := utils.JSONKey(key)
-	if _, ok := r.fields[k]; ok {
-		return k
-	}
-	if _, ok := r.values[key]; ok {
-		return key
-	}
-	if _, ok := r.values[k]; ok {
-		return k
-	}
-	return key
 }
 
 func (r *ValueRecord) Any(key string) (any, bool) {
@@ -207,29 +118,6 @@ func (r *ValueRecord) MarshalJSON() ([]byte, error) {
 		m[k] = v
 	}
 	return json.Marshal(m)
-}
-
-func getAs[T any](r *ValueRecord, key string) mo.Option[T] {
-	var zero T
-	if r == nil {
-		return mo.None[T]()
-	}
-	v, ok := r.values[r.resolve(key)]
-	if !ok || v == nil {
-		return mo.None[T]()
-	}
-	if t, ok := v.(T); ok {
-		return mo.Some(t)
-	}
-	t := reflect.TypeOf(zero)
-	if t == nil {
-		return mo.None[T]()
-	}
-	rv := reflect.ValueOf(v)
-	if rv.Type().ConvertibleTo(t) {
-		return mo.Some(rv.Convert(t).Interface().(T))
-	}
-	return mo.None[T]()
 }
 
 func (r *ValueRecord) String(k string) mo.Option[string]   { return getAs[string](r, k) }
@@ -282,6 +170,369 @@ type FieldOption func(*fieldSpec)
 
 func Optional() FieldOption {
 	return func(f *fieldSpec) { f.optional = true }
+}
+
+func RecordFromAttrs(attrs ...any) *ValueRecord {
+	fields := make(map[string]FieldSpec, len(attrs))
+	keys := make([]string, 0, len(attrs))
+	var lastKey string
+	for _, a := range attrs {
+		var spec fieldSpec
+		var ok bool
+		switch x := a.(type) {
+		case FieldSpec:
+			if fs, isFS := x.(fieldSpec); isFS {
+				spec = fs
+			} else {
+				spec = fieldSpec{
+					key:         x.Key(),
+					logicalName: x.LogicalName(),
+					column:      x.Column(),
+					kind:        x.Kind(),
+					typ:         x.Type(),
+					optional:    x.Optional(),
+				}
+			}
+		case FieldOption:
+			// Apply the option to the most recently added field spec.
+			if lastKey != "" {
+				if fs, ok := fields[lastKey].(fieldSpec); ok {
+					x(&fs)
+					fields[lastKey] = fs
+				}
+			}
+			continue
+		default:
+			spec, ok = attrToSpec(x)
+			if !ok {
+				panic(fmt.Sprintf("record: unsupported attribute type %T", a))
+			}
+		}
+		if _, exists := fields[spec.key]; exists {
+			continue
+		}
+		fields[spec.key] = spec
+		keys = append(keys, spec.key)
+		lastKey = spec.key
+	}
+	return &ValueRecord{fields: fields, values: map[string]any{}, keys: keys}
+}
+
+func New(attrs ...any) *ValueRecord {
+	return RecordFromAttrs(attrs...)
+}
+
+func (r *ValueRecord) FieldSpecs() []FieldSpec {
+	if r == nil {
+		return nil
+	}
+	out := make([]FieldSpec, 0, len(r.keys))
+	for _, k := range r.keys {
+		if s, ok := r.fields[k]; ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (r *ValueRecord) FieldSpec(key string) (FieldSpec, bool) {
+	if r == nil {
+		return nil, false
+	}
+	s, ok := r.fields[r.resolve(key)]
+	return s, ok
+}
+
+func (r *ValueRecord) Set(k any, v any) {
+	r.setByAttr(k, v)
+}
+
+// Append appends a typed field into the record spec & value store. Used by
+// internal result materializers (e.g. goat/internal/sqlx) to build records
+// from database rows without importing the dsl package. Callers should
+// prefer New(...any) followed by Set(...any) for hand-construction.
+func (r *ValueRecord) Append(key, logicalName, column string, typ reflect.Type, value any) {
+	if r == nil {
+		return
+	}
+	kind, _ := reflectKindToFieldKind(typ)
+	if _, ok := r.fields[key]; !ok {
+		r.fields[key] = fieldSpec{
+			key:         key,
+			logicalName: logicalName,
+			column:      column,
+			kind:        kind,
+			typ:         typ,
+		}
+		r.keys = append(r.keys, key)
+	}
+	r.values[key] = value
+}
+
+// SortKeys deduplicates and sorts the stored keys slice. Used by internal
+// builders after bulk Append to stabilize iteration & JSON output.
+func (r *ValueRecord) SortKeys() {
+	if r == nil {
+		return
+	}
+	seen := make(map[string]bool, len(r.keys))
+	out := r.keys[:0]
+	for _, k := range r.keys {
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	r.keys = out
+}
+
+// FromValues builds a value-only record from a JSON-keyed map. It carries no
+// column metadata (no Column/Type), which is enough for consumers that only read
+// values by key (e.g. sqlx.POFromRecord). It is the materialization target for
+// web.ValueObject.ToRecord.
+func FromValues(values map[string]any) *ValueRecord {
+	r := &ValueRecord{
+		fields: make(map[string]FieldSpec, len(values)),
+		values: make(map[string]any, len(values)),
+	}
+	for k, v := range values {
+		r.setRaw(k, v)
+	}
+	return r
+}
+
+// Unexported implementations.
+
+type sentinel struct{}
+
+type fieldSpec struct {
+	key         string
+	logicalName string
+	column      string
+	kind        FieldKind
+	typ         reflect.Type
+	optional    bool
+}
+
+func (f fieldSpec) Key() string         { return f.key }
+func (f fieldSpec) LogicalName() string { return f.logicalName }
+func (f fieldSpec) Column() string      { return f.column }
+func (f fieldSpec) Kind() FieldKind     { return f.kind }
+func (f fieldSpec) Type() reflect.Type  { return f.typ }
+func (f fieldSpec) Optional() bool      { return f.optional }
+
+func (r *ValueRecord) _sealed() *sentinel { return nil }
+
+func (r *ValueRecord) resolve(key string) string {
+	if r == nil {
+		return key
+	}
+	if _, ok := r.fields[key]; ok {
+		return key
+	}
+	k := utils.JSONKey(key)
+	if _, ok := r.fields[k]; ok {
+		return k
+	}
+	if _, ok := r.values[key]; ok {
+		return key
+	}
+	if _, ok := r.values[k]; ok {
+		return k
+	}
+	return key
+}
+
+func (r *ValueRecord) setByAttr(k any, v any) {
+	var key string
+	switch x := k.(type) {
+	case string:
+		key = x
+	default:
+		type directMapping interface {
+			Name() string
+			Column() string
+			Type() reflect.Type
+		}
+		type colMetaFn interface {
+			colMeta() directMapping
+		}
+		type colMetaAnyFn interface {
+			colMeta() any
+		}
+		if c, ok := x.(colMetaFn); ok {
+			m := c.colMeta()
+			if m != nil {
+				key = utils.JSONKey(m.Name())
+			}
+		}
+		if key == "" {
+			if c, ok := x.(colMetaAnyFn); ok {
+				m := c.colMeta()
+				if dm, ok := m.(directMapping); ok {
+					key = utils.JSONKey(dm.Name())
+				} else {
+					rm := reflect.ValueOf(m)
+					if rm.IsValid() {
+						if mv := rm.MethodByName("Name"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 && mv.Type().Out(0).Kind() == reflect.String {
+							out := mv.Call(nil)
+							if len(out) == 1 {
+								key = utils.JSONKey(out[0].String())
+							}
+						}
+					}
+				}
+			}
+		}
+		if key == "" {
+			at := reflect.TypeOf(x)
+			if at != nil && at.Kind() == reflect.Func && at.NumIn() == 0 && at.NumOut() == 1 {
+				out := reflect.ValueOf(x).Call(nil)
+				if len(out) == 1 && out[0].CanInterface() {
+					if dm, ok := out[0].Interface().(directMapping); ok {
+						key = utils.JSONKey(dm.Name())
+					}
+				}
+			}
+		}
+		if key == "" {
+			if at := reflect.TypeOf(x); at != nil {
+				if at.Kind() == reflect.Struct || at.Kind() == reflect.Pointer {
+					v := reflect.ValueOf(x)
+					if v.Kind() == reflect.Pointer {
+						if v.IsNil() {
+							return
+						}
+						v = v.Elem()
+					}
+					if v.Kind() == reflect.Struct {
+						if mv := v.MethodByName("colMeta"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 {
+							out := mv.Call(nil)
+							if len(out) == 1 && out[0].CanInterface() {
+								mi := out[0].Interface()
+								if dm, ok := mi.(directMapping); ok {
+									key = utils.JSONKey(dm.Name())
+								} else if rmv := out[0]; rmv.IsValid() {
+									if nmv := rmv.MethodByName("Name"); nmv.IsValid() && nmv.Type().NumIn() == 0 && nmv.Type().NumOut() == 1 && nmv.Type().Out(0).Kind() == reflect.String {
+										outv := nmv.Call(nil)
+										if len(outv) == 1 {
+											key = utils.JSONKey(outv[0].String())
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		if key == "" {
+			if c, ok := x.(interface{ Name() string }); ok {
+				key = utils.JSONKey(c.Name())
+			}
+		}
+	}
+	if key == "" {
+		return
+	}
+	r.setRaw(key, v)
+}
+
+func (r *ValueRecord) setRaw(k string, v any) {
+	k = r.resolve(k)
+	if _, ok := r.fields[k]; !ok {
+		r.fields[k] = fieldSpec{key: k}
+		r.keys = append(r.keys, k)
+		sort.Strings(r.keys)
+	} else {
+		found := false
+		for _, kk := range r.keys {
+			if kk == k {
+				found = true
+				break
+			}
+		}
+		if !found {
+			r.keys = append(r.keys, k)
+		}
+	}
+	r.values[k] = v
+}
+
+// Unexported helpers.
+
+func reflectKindToFieldKind(t reflect.Type) (FieldKind, bool) {
+	if t == nil {
+		return KindUnknown, false
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return KindString, true
+	case reflect.Int:
+		return KindInt, true
+	case reflect.Int8:
+		return KindInt8, true
+	case reflect.Int16:
+		return KindInt16, true
+	case reflect.Int32:
+		return KindInt32, true
+	case reflect.Int64:
+		return KindInt64, true
+	case reflect.Uint:
+		return KindUint, true
+	case reflect.Uint8:
+		return KindUint8, true
+	case reflect.Uint16:
+		return KindUint16, true
+	case reflect.Uint32:
+		return KindUint32, true
+	case reflect.Uint64:
+		return KindUint64, true
+	case reflect.Float32:
+		return KindFloat32, true
+	case reflect.Float64:
+		return KindFloat64, true
+	case reflect.Bool:
+		return KindBool, true
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return KindBytes, true
+		}
+		return KindArray, true
+	case reflect.Struct:
+		if t == reflect.TypeOf(time.Time{}) {
+			return KindTime, true
+		}
+		return KindObject, true
+	case reflect.Map, reflect.Interface, reflect.Pointer:
+		return KindObject, true
+	}
+	return KindUnknown, false
+}
+
+func getAs[T any](r *ValueRecord, key string) mo.Option[T] {
+	var zero T
+	if r == nil {
+		return mo.None[T]()
+	}
+	v, ok := r.values[r.resolve(key)]
+	if !ok || v == nil {
+		return mo.None[T]()
+	}
+	if t, ok := v.(T); ok {
+		return mo.Some(t)
+	}
+	t := reflect.TypeOf(zero)
+	if t == nil {
+		return mo.None[T]()
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Type().ConvertibleTo(t) {
+		return mo.Some(rv.Convert(t).Interface().(T))
+	}
+	return mo.None[T]()
 }
 
 func attrToSpec(a any) (fieldSpec, bool) {
@@ -503,251 +754,4 @@ func pointerMap(a any) (fieldSpec, bool) {
 		}
 	}
 	return fieldSpec{}, false
-}
-
-func RecordFromAttrs(attrs ...any) *ValueRecord {
-	fields := make(map[string]FieldSpec, len(attrs))
-	keys := make([]string, 0, len(attrs))
-	var lastKey string
-	for _, a := range attrs {
-		var spec fieldSpec
-		var ok bool
-		switch x := a.(type) {
-		case FieldSpec:
-			if fs, isFS := x.(fieldSpec); isFS {
-				spec = fs
-			} else {
-				spec = fieldSpec{
-					key:         x.Key(),
-					logicalName: x.LogicalName(),
-					column:      x.Column(),
-					kind:        x.Kind(),
-					typ:         x.Type(),
-					optional:    x.Optional(),
-				}
-			}
-		case FieldOption:
-			// Apply the option to the most recently added field spec.
-			if lastKey != "" {
-				if fs, ok := fields[lastKey].(fieldSpec); ok {
-					x(&fs)
-					fields[lastKey] = fs
-				}
-			}
-			continue
-		default:
-			spec, ok = attrToSpec(x)
-			if !ok {
-				panic(fmt.Sprintf("record: unsupported attribute type %T", a))
-			}
-		}
-		if _, exists := fields[spec.key]; exists {
-			continue
-		}
-		fields[spec.key] = spec
-		keys = append(keys, spec.key)
-		lastKey = spec.key
-	}
-	return &ValueRecord{fields: fields, values: map[string]any{}, keys: keys}
-}
-
-func New(attrs ...any) *ValueRecord {
-	return RecordFromAttrs(attrs...)
-}
-
-func (r *ValueRecord) FieldSpecs() []FieldSpec {
-	if r == nil {
-		return nil
-	}
-	out := make([]FieldSpec, 0, len(r.keys))
-	for _, k := range r.keys {
-		if s, ok := r.fields[k]; ok {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func (r *ValueRecord) FieldSpec(key string) (FieldSpec, bool) {
-	if r == nil {
-		return nil, false
-	}
-	s, ok := r.fields[r.resolve(key)]
-	return s, ok
-}
-
-func (r *ValueRecord) setByAttr(k any, v any) {
-	var key string
-	switch x := k.(type) {
-	case string:
-		key = x
-	default:
-		type directMapping interface {
-			Name() string
-			Column() string
-			Type() reflect.Type
-		}
-		type colMetaFn interface {
-			colMeta() directMapping
-		}
-		type colMetaAnyFn interface {
-			colMeta() any
-		}
-		if c, ok := x.(colMetaFn); ok {
-			m := c.colMeta()
-			if m != nil {
-				key = utils.JSONKey(m.Name())
-			}
-		}
-		if key == "" {
-			if c, ok := x.(colMetaAnyFn); ok {
-				m := c.colMeta()
-				if dm, ok := m.(directMapping); ok {
-					key = utils.JSONKey(dm.Name())
-				} else {
-					rm := reflect.ValueOf(m)
-					if rm.IsValid() {
-						if mv := rm.MethodByName("Name"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 && mv.Type().Out(0).Kind() == reflect.String {
-							out := mv.Call(nil)
-							if len(out) == 1 {
-								key = utils.JSONKey(out[0].String())
-							}
-						}
-					}
-				}
-			}
-		}
-		if key == "" {
-			at := reflect.TypeOf(x)
-			if at != nil && at.Kind() == reflect.Func && at.NumIn() == 0 && at.NumOut() == 1 {
-				out := reflect.ValueOf(x).Call(nil)
-				if len(out) == 1 && out[0].CanInterface() {
-					if dm, ok := out[0].Interface().(directMapping); ok {
-						key = utils.JSONKey(dm.Name())
-					}
-				}
-			}
-		}
-		if key == "" {
-			if at := reflect.TypeOf(x); at != nil {
-				if at.Kind() == reflect.Struct || at.Kind() == reflect.Pointer {
-					v := reflect.ValueOf(x)
-					if v.Kind() == reflect.Pointer {
-						if v.IsNil() {
-							return
-						}
-						v = v.Elem()
-					}
-					if v.Kind() == reflect.Struct {
-						if mv := v.MethodByName("colMeta"); mv.IsValid() && mv.Type().NumIn() == 0 && mv.Type().NumOut() == 1 {
-							out := mv.Call(nil)
-							if len(out) == 1 && out[0].CanInterface() {
-								mi := out[0].Interface()
-								if dm, ok := mi.(directMapping); ok {
-									key = utils.JSONKey(dm.Name())
-								} else if rmv := out[0]; rmv.IsValid() {
-									if nmv := rmv.MethodByName("Name"); nmv.IsValid() && nmv.Type().NumIn() == 0 && nmv.Type().NumOut() == 1 && nmv.Type().Out(0).Kind() == reflect.String {
-										outv := nmv.Call(nil)
-										if len(outv) == 1 {
-											key = utils.JSONKey(outv[0].String())
-										}
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-		if key == "" {
-			if c, ok := x.(interface{ Name() string }); ok {
-				key = utils.JSONKey(c.Name())
-			}
-		}
-	}
-	if key == "" {
-		return
-	}
-	r.setRaw(key, v)
-}
-
-func (r *ValueRecord) Set(k any, v any) {
-	r.setByAttr(k, v)
-}
-
-// Append appends a typed field into the record spec & value store. Used by
-// internal result materializers (e.g. goat/internal/sqlx) to build records
-// from database rows without importing the dsl package. Callers should
-// prefer New(...any) followed by Set(...any) for hand-construction.
-func (r *ValueRecord) Append(key, logicalName, column string, typ reflect.Type, value any) {
-	if r == nil {
-		return
-	}
-	kind, _ := reflectKindToFieldKind(typ)
-	if _, ok := r.fields[key]; !ok {
-		r.fields[key] = fieldSpec{
-			key:         key,
-			logicalName: logicalName,
-			column:      column,
-			kind:        kind,
-			typ:         typ,
-		}
-		r.keys = append(r.keys, key)
-	}
-	r.values[key] = value
-}
-
-// SortKeys deduplicates and sorts the stored keys slice. Used by internal
-// builders after bulk Append to stabilize iteration & JSON output.
-func (r *ValueRecord) SortKeys() {
-	if r == nil {
-		return
-	}
-	seen := make(map[string]bool, len(r.keys))
-	out := r.keys[:0]
-	for _, k := range r.keys {
-		if seen[k] {
-			continue
-		}
-		seen[k] = true
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	r.keys = out
-}
-
-func (r *ValueRecord) setRaw(k string, v any) {
-	k = r.resolve(k)
-	if _, ok := r.fields[k]; !ok {
-		r.fields[k] = fieldSpec{key: k}
-		r.keys = append(r.keys, k)
-		sort.Strings(r.keys)
-	} else {
-		found := false
-		for _, kk := range r.keys {
-			if kk == k {
-				found = true
-				break
-			}
-		}
-		if !found {
-			r.keys = append(r.keys, k)
-		}
-	}
-	r.values[k] = v
-}
-
-// FromValues builds a value-only record from a JSON-keyed map. It carries no
-// column metadata (no Column/Type), which is enough for consumers that only read
-// values by key (e.g. sqlx.POFromRecord). It is the materialization target for
-// web.ValueObject.ToRecord.
-func FromValues(values map[string]any) *ValueRecord {
-	r := &ValueRecord{
-		fields: make(map[string]FieldSpec, len(values)),
-		values: make(map[string]any, len(values)),
-	}
-	for k, v := range values {
-		r.setRaw(k, v)
-	}
-	return r
 }

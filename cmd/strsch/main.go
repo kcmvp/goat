@@ -12,9 +12,9 @@ import (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "strsql",
-	Short: "strsql is a type-safe SQL builder and ORM generator",
-	Long: `strsql generates strictly typed SQL mapping code and schema DDL for your Go structs.
+	Use:   "strsch",
+	Short: "strsch is a type-safe SQL builder and ORM generator",
+	Long: `strsch generates strictly typed SQL mapping code and schema DDL for your Go structs.
 Entity struct tags (db / ddl / comment) are the single source of truth (SSOT).`,
 }
 
@@ -23,14 +23,14 @@ var genCmd = &cobra.Command{
 	Short: "Generate schema mapping code for structs in the specified directory",
 	Long: `Parse Go files in the given directory (default is current directory), 
 find all Entity structs (implement entity.Entity interface or have a TableName() method), 
-and generate strsql_gen.go containing type-safe Attribute/Ref mappings.
+and generate strsch_gen.go containing type-safe Attribute/Ref mappings.
 
 Tag contract (fixed, not configurable):
   db:"column_name"       Column name (snake_case)
   ddl:"pk,unique,varchar(32),decimal(10,2),json,blob,nullable,index"
   comment:"a free-text column comment"`,
 	Args: cobra.MaximumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		dir := "."
 		if len(args) > 0 {
 			dir = args[0]
@@ -38,19 +38,20 @@ Tag contract (fixed, not configurable):
 
 		models, pkgName, err := generator.ParseModels(dir)
 		if err != nil {
-			log.Fatalf("Parse failed: %v", err)
+			return fmt.Errorf("parse failed: %w", err)
 		}
 
 		if len(models) == 0 {
 			log.Println("No suitable Entity models found (need entity.Entity or TableName() method)")
-			return
+			return nil
 		}
 
 		if err := generator.GenerateSchema(dir, pkgName, models); err != nil {
-			log.Fatalf("Failed to generate code: %v", err)
+			return fmt.Errorf("failed to generate code: %w", err)
 		}
 
-		log.Printf("Successfully generated strsql_gen.go in %s\n", dir)
+		log.Printf("Successfully generated strsch_gen.go in %s\n", dir)
+		return nil
 	},
 }
 
@@ -73,7 +74,7 @@ var schemaDumpCmd = &cobra.Command{
 (SSOT 1 segment, fixed 3-tag contract: db/ddl/comment), then optionally append
 business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres | sqlite.`,
 	Args: cobra.MaximumNArgs(1),
-	Run: func(cmd *cobra.Command, args []string) {
+	RunE: func(cmd *cobra.Command, args []string) error {
 		dir := "."
 		if len(args) > 0 {
 			dir = args[0]
@@ -83,26 +84,26 @@ business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres
 		switch d {
 		case "mysql", "postgres", "sqlite":
 		default:
-			log.Fatalf("unknown -dialect %q (want mysql|postgres|sqlite)", dialect)
+			return fmt.Errorf("unknown -dialect %q (want mysql|postgres|sqlite)", dialect)
 		}
 
 		models, _, err := generator.ParseModels(dir)
 		if err != nil {
-			log.Fatalf("Parse failed: %v", err)
+			return fmt.Errorf("parse failed: %w", err)
 		}
 		if len(models) == 0 {
-			log.Fatalf("No Entity models found in %s (need entity.Entity or TableName())", dir)
+			return fmt.Errorf("no Entity models found in %s (need entity.Entity or TableName())", dir)
 		}
 
 		sql, err := generator.RenderSchemaDDL(models, d)
 		if err != nil {
-			log.Fatalf("Failed to render schema DDL: %v", err)
+			return fmt.Errorf("failed to render schema DDL: %w", err)
 		}
 
 		if !ssot1Only && extraSQL != "" {
 			data, readErr := os.ReadFile(extraSQL)
 			if readErr != nil {
-				log.Fatalf("Failed to read -extra-sql %s: %v", extraSQL, readErr)
+				return fmt.Errorf("failed to read -extra-sql %s: %w", extraSQL, readErr)
 			}
 			var sb strings.Builder
 			sb.WriteString(sql)
@@ -117,15 +118,16 @@ business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres
 
 		if outPath != "" {
 			if writeErr := os.MkdirAll(filepath.Dir(outPath), 0755); writeErr != nil {
-				log.Fatalf("MkdirAll %s failed: %v", filepath.Dir(outPath), writeErr)
+				return fmt.Errorf("mkdir %s failed: %w", filepath.Dir(outPath), writeErr)
 			}
 			if writeErr := os.WriteFile(outPath, []byte(sql), 0644); writeErr != nil {
-				log.Fatalf("Write file %s failed: %v", outPath, writeErr)
+				return fmt.Errorf("write file %s failed: %w", outPath, writeErr)
 			}
 			log.Printf("Schema DDL written to %s (%s)\n", outPath, d)
 		} else {
 			fmt.Print(sql)
 		}
+		return nil
 	},
 }
 

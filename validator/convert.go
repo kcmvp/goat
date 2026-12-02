@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+// DefaultTimeLayouts lists the layouts ConvertStringTo tries, in order, when
+// parsing a string into a time.Time.
 var DefaultTimeLayouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
@@ -15,7 +17,13 @@ var DefaultTimeLayouts = []string{
 	"2006-01-02",
 }
 
-func ParseStringTo[T FieldType](s string) (T, error) {
+// ConvertStringTo parses s into the target type T, dispatching on T's kind.
+//
+// Every FieldType kind is supported (string, bool, signed and unsigned
+// integers, floats and time.Time). Integers that do not fit the target width
+// yield an *OverflowError wrapping ErrIntegerOverflow; an unsupported kind
+// yields an *OverflowError wrapping ErrTypeMismatch.
+func ConvertStringTo[T FieldType](s string) (T, error) {
 	var result T
 	targetType := reflect.TypeOf(result)
 	if targetType == nil {
@@ -176,6 +184,10 @@ func ParseStringTo[T FieldType](s string) (T, error) {
 	}
 }
 
+// Unexported helpers.
+
+// overflowInt reports whether v does not fit in a signed integer of the given
+// bit width.
 func overflowInt(v int64, bits int) bool {
 	switch bits {
 	case 8:
@@ -190,6 +202,8 @@ func overflowInt(v int64, bits int) bool {
 	return false
 }
 
+// overflowUint reports whether v does not fit in an unsigned integer of the
+// given bit width.
 func overflowUint(v uint64, bits int) bool {
 	switch bits {
 	case 8:

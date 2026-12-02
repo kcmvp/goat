@@ -70,6 +70,8 @@ func (d *Data) Fields() []string {
 	return out
 }
 
+// Unexported helpers.
+
 // putValue writes value into cur, creating nested containers as segments demand.
 func putValue(cur any, segs []string, value any) any {
 	seg := segs[0]

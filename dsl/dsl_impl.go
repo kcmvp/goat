@@ -10,6 +10,8 @@ import (
 	"github.com/kcmvp/goat/persistent"
 )
 
+// Unexported implementations.
+
 type sourceID int64
 
 var nextSourceID atomic.Int64
@@ -35,27 +37,18 @@ func (s querySource) fromSQL() string {
 	return s.table
 }
 
-func validateAlias(alias string) {
-	if alias == "" {
-		panic("Fail-Fast: alias must not be empty")
-	}
-	for i := range len(alias) {
-		b := alias[i]
-		if i == 0 {
-			if b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
-				continue
-			}
-			panic("Fail-Fast: alias must be a valid identifier")
-		}
-		if b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
-			continue
-		}
-		panic("Fail-Fast: alias must be a valid identifier")
-	}
-}
-
 func (s Source[T]) source() querySource {
 	return s.meta
+}
+
+// Mapping returns the field metadata behind the attribute.
+//
+// It is the exported counterpart of colMeta: non-SQL layers (such as web) bind to a
+// generated attribute by requiring Mapping(), whose signature carries T. That is what
+// makes mixing attributes of a different entity a compile error, without the caller
+// importing any SQL semantics.
+func (a Attribute[T]) Mapping() Mapping[T] {
+	return a()
 }
 
 func (a Attribute[T]) selectEntityType() reflect.Type {
@@ -74,18 +67,22 @@ func (a Attribute[T]) colMeta() Mapping[T] {
 	return a()
 }
 
-// Mapping returns the field metadata behind the attribute.
-//
-// It is the exported counterpart of colMeta: non-SQL layers (such as web) bind to a
-// generated attribute by requiring Mapping(), whose signature carries T. That is what
-// makes mixing attributes of a different entity a compile error, without the caller
-// importing any SQL semantics.
-func (a Attribute[T]) Mapping() Mapping[T] {
-	return a()
-}
-
 func (a Attribute[T]) resultType() reflect.Type {
 	return a().Type()
+}
+
+func (a Attribute[T]) seal() {}
+
+func (r Ref[T]) Name() string {
+	return r.attr().Name()
+}
+
+func (r Ref[T]) Column() string {
+	return r.attr().Column()
+}
+
+func (r Ref[T]) Type() reflect.Type {
+	return r.attr().Type()
 }
 
 func (r Ref[T]) selectEntityType() reflect.Type {
@@ -108,17 +105,7 @@ func (r Ref[T]) resultType() reflect.Type {
 	return r.attr().Type()
 }
 
-func (r Ref[T]) Name() string {
-	return r.attr().Name()
-}
-
-func (r Ref[T]) Column() string {
-	return r.attr().Column()
-}
-
-func (r Ref[T]) Type() reflect.Type {
-	return r.attr().Type()
-}
+func (r Ref[T]) seal() {}
 
 func (p Predicate[T]) build() SQLFragment {
 	if p.buildFn == nil {
@@ -215,10 +202,6 @@ func (a aggregateFunc) Type() reflect.Type {
 	return a.resultTyp
 }
 
-func (a Attribute[T]) seal() {}
-
-func (r Ref[T]) seal() {}
-
 type selectColMeta struct {
 	column string
 	typ    reflect.Type
@@ -232,39 +215,6 @@ func (m selectColMeta) Type() reflect.Type {
 	return m.typ
 }
 
-func metaOfSelectCol(col SelectCol) columnMeta {
-	p, ok := col.(interface{ resultType() reflect.Type })
-	if !ok {
-		panic("Fail-Fast: expression does not provide result type metadata")
-	}
-	typ := p.resultType()
-	if typ == nil {
-		panic("Fail-Fast: expression does not provide result type metadata")
-	}
-	return selectColMeta{column: col.SelectSQL(), typ: typ}
-}
-
-func wrapExprOp(
-	expr SelectCol,
-	queryFn func(column string) string,
-	vals []any,
-	validators ...validator,
-) anyPredicate {
-	meta := metaOfSelectCol(expr)
-	for _, validate := range validators {
-		validate(meta, vals...)
-	}
-	return Predicate[entity.Entity]{
-		buildFn: func() SQLFragment {
-			return SQLFragment{
-				Query: queryFn(expr.SelectSQL()),
-				Args:  vals,
-			}
-		},
-		sourceIDs: expr.selectSourceIDs(),
-	}
-}
-
 type selectStatement[T entity.Entity] struct {
 	cols     []SelectCol
 	wheres   []SQLFragment
@@ -275,20 +225,7 @@ type selectStatement[T entity.Entity] struct {
 	offset   int
 }
 
-type joinSelectStatement struct {
-	joins    []JoinSpec
-	cols     []SelectCol
-	wheres   []anyPredicate
-	groupBys []SelectCol
-	havings  []anyPredicate
-	orders   []string
-	limit    int
-	offset   int
-}
-
 func (s *selectStatement[T]) seal() {}
-
-func (s *joinSelectStatement) seal() {}
 
 func (s *selectStatement[T]) Where(preds ...Predicate[T]) GroupByTrait[T] {
 	for _, p := range preds {
@@ -313,66 +250,6 @@ func (s *selectStatement[T]) Having(preds ...anyPredicate) HavingTrait[T] {
 func (s *selectStatement[T]) OrderBy(attr Attribute[T], dir OrderDir) OrderByTrait[T] {
 	meta := attr()
 	s.orders = append(s.orders, fmt.Sprintf("%s %s", meta.Column(), dir))
-	return s
-}
-
-func (s *joinSelectStatement) Select(cols ...SelectCol) JoinSelectBuilder {
-	validateJoinSelectCols(cols)
-	s.cols = append(s.cols, cols...)
-	return s
-}
-
-func (s *joinSelectStatement) Where(preds ...anyPredicate) JoinGroupByTrait {
-	for _, p := range preds {
-		if len(p.sources()) == 0 {
-			panic("Fail-Fast: JOIN WHERE requires source-bound Ref columns; bare Attribute is not allowed")
-		}
-		s.wheres = append(s.wheres, p)
-	}
-	return s
-}
-
-func (s *joinSelectStatement) GroupBy(cols ...SelectCol) JoinGroupByTrait {
-	for _, col := range cols {
-		if col.isAggregate() {
-			panic("Fail-Fast: GROUP BY does not accept aggregate expressions")
-		}
-		ids := uniqueSourceIDs(col.selectSourceIDs())
-		if len(ids) != 1 {
-			panic("Fail-Fast: JOIN GROUP BY requires source-bound Ref columns; bare Attribute is not allowed")
-		}
-	}
-	s.groupBys = append(s.groupBys, cols...)
-	return s
-}
-
-func (s *joinSelectStatement) Having(preds ...anyPredicate) JoinHavingTrait {
-	for _, p := range preds {
-		if len(p.sources()) == 0 {
-			panic("Fail-Fast: JOIN HAVING requires source-bound expressions; bare Attribute or COUNT(*) is not allowed")
-		}
-		s.havings = append(s.havings, p)
-	}
-	return s
-}
-
-func (s *joinSelectStatement) OrderBy(col SelectCol, dir OrderDir) JoinOrderByTrait {
-	if col.isAggregate() {
-		panic("Fail-Fast: JOIN ORDER BY does not accept aggregate expressions in v1")
-	}
-	ids := uniqueSourceIDs(col.selectSourceIDs())
-	if len(ids) != 1 {
-		panic("Fail-Fast: JOIN ORDER BY requires a source-bound Ref column; bare Attribute is not allowed")
-	}
-	s.orders = append(s.orders, fmt.Sprintf("%s %s", col.SelectSQL(), dir))
-	return s
-}
-
-func (s *joinSelectStatement) Limit(limit int, offset ...int) Builder {
-	s.limit = limit
-	if len(offset) > 0 {
-		s.offset = offset[0]
-	}
 	return s
 }
 
@@ -499,95 +376,77 @@ func (s *selectStatement[T]) selectCols() []SelectCol {
 	return append([]SelectCol(nil), s.cols...)
 }
 
-type updateStatement[T entity.Entity] struct {
-	sets   []SQLFragment
-	wheres []SQLFragment
+type joinSelectStatement struct {
+	joins    []JoinSpec
+	cols     []SelectCol
+	wheres   []anyPredicate
+	groupBys []SelectCol
+	havings  []anyPredicate
+	orders   []string
+	limit    int
+	offset   int
 }
 
-func (u *updateStatement[T]) Set(assignments ...Assignment[T]) UpdateWhereTrait[T] {
-	for _, a := range assignments {
-		u.sets = append(u.sets, a.build())
-	}
-	return u
+func (s *joinSelectStatement) seal() {}
+
+func (s *joinSelectStatement) Select(cols ...SelectCol) JoinSelectBuilder {
+	validateJoinSelectCols(cols)
+	s.cols = append(s.cols, cols...)
+	return s
 }
 
-func (u *updateStatement[T]) Where(preds ...Predicate[T]) Builder {
+func (s *joinSelectStatement) Where(preds ...anyPredicate) JoinGroupByTrait {
 	for _, p := range preds {
-		frag := p.build()
-		if frag.Query != "" {
-			u.wheres = append(u.wheres, frag)
+		if len(p.sources()) == 0 {
+			panic("Fail-Fast: JOIN WHERE requires source-bound Ref columns; bare Attribute is not allowed")
+		}
+		s.wheres = append(s.wheres, p)
+	}
+	return s
+}
+
+func (s *joinSelectStatement) GroupBy(cols ...SelectCol) JoinGroupByTrait {
+	for _, col := range cols {
+		if col.isAggregate() {
+			panic("Fail-Fast: GROUP BY does not accept aggregate expressions")
+		}
+		ids := uniqueSourceIDs(col.selectSourceIDs())
+		if len(ids) != 1 {
+			panic("Fail-Fast: JOIN GROUP BY requires source-bound Ref columns; bare Attribute is not allowed")
 		}
 	}
-	return u
+	s.groupBys = append(s.groupBys, cols...)
+	return s
 }
 
-func (u *updateStatement[T]) Build() (string, []any) {
-	var queryBuilder strings.Builder
-	var finalArgs []any
-
-	model := *new(T)
-	fmt.Fprintf(&queryBuilder, "UPDATE %s SET ", model.TableName())
-
-	var setQueries []string
-	for _, s := range u.sets {
-		setQueries = append(setQueries, s.Query)
-		finalArgs = append(finalArgs, s.Args...)
-	}
-	queryBuilder.WriteString(strings.Join(setQueries, ", "))
-
-	if len(u.wheres) > 0 {
-		queryBuilder.WriteString(" WHERE ")
-		var whereQueries []string
-		for _, w := range u.wheres {
-			whereQueries = append(whereQueries, w.Query)
-			finalArgs = append(finalArgs, w.Args...)
-		}
-		queryBuilder.WriteString(strings.Join(whereQueries, " AND "))
-	}
-
-	return queryBuilder.String(), finalArgs
-}
-
-type deleteStatement[T entity.Entity] struct {
-	wheres []SQLFragment
-}
-
-func (u *updateStatement[T]) seal() {}
-
-func (d *deleteStatement[T]) seal() {}
-
-func (d *deleteStatement[T]) Where(preds ...Predicate[T]) Builder {
+func (s *joinSelectStatement) Having(preds ...anyPredicate) JoinHavingTrait {
 	for _, p := range preds {
-		frag := p.build()
-		if frag.Query != "" {
-			d.wheres = append(d.wheres, frag)
+		if len(p.sources()) == 0 {
+			panic("Fail-Fast: JOIN HAVING requires source-bound expressions; bare Attribute or COUNT(*) is not allowed")
 		}
+		s.havings = append(s.havings, p)
 	}
-	return d
+	return s
 }
 
-func (d *deleteStatement[T]) Build() (string, []any) {
-	var queryBuilder strings.Builder
-	var finalArgs []any
-
-	model := *new(T)
-	fmt.Fprintf(&queryBuilder, "DELETE FROM %s", model.TableName())
-
-	if len(d.wheres) > 0 {
-		queryBuilder.WriteString(" WHERE ")
-		var whereQueries []string
-		for _, w := range d.wheres {
-			whereQueries = append(whereQueries, w.Query)
-			finalArgs = append(finalArgs, w.Args...)
-		}
-		queryBuilder.WriteString(strings.Join(whereQueries, " AND "))
+func (s *joinSelectStatement) OrderBy(col SelectCol, dir OrderDir) JoinOrderByTrait {
+	if col.isAggregate() {
+		panic("Fail-Fast: JOIN ORDER BY does not accept aggregate expressions in v1")
 	}
-
-	return queryBuilder.String(), finalArgs
+	ids := uniqueSourceIDs(col.selectSourceIDs())
+	if len(ids) != 1 {
+		panic("Fail-Fast: JOIN ORDER BY requires a source-bound Ref column; bare Attribute is not allowed")
+	}
+	s.orders = append(s.orders, fmt.Sprintf("%s %s", col.SelectSQL(), dir))
+	return s
 }
 
-func (s *joinSelectStatement) selectCols() []SelectCol {
-	return append([]SelectCol(nil), s.cols...)
+func (s *joinSelectStatement) Limit(limit int, offset ...int) Builder {
+	s.limit = limit
+	if len(offset) > 0 {
+		s.offset = offset[0]
+	}
+	return s
 }
 
 func (s *joinSelectStatement) Build() (string, []any) {
@@ -764,6 +623,297 @@ func (s *joinSelectStatement) Build() (string, []any) {
 	}
 
 	return queryBuilder.String(), finalArgs
+}
+
+func (s *joinSelectStatement) selectCols() []SelectCol {
+	return append([]SelectCol(nil), s.cols...)
+}
+
+type updateStatement[T entity.Entity] struct {
+	sets   []SQLFragment
+	wheres []SQLFragment
+}
+
+func (u *updateStatement[T]) seal() {}
+
+func (u *updateStatement[T]) Set(assignments ...Assignment[T]) UpdateWhereTrait[T] {
+	for _, a := range assignments {
+		u.sets = append(u.sets, a.build())
+	}
+	return u
+}
+
+func (u *updateStatement[T]) Where(preds ...Predicate[T]) Builder {
+	for _, p := range preds {
+		frag := p.build()
+		if frag.Query != "" {
+			u.wheres = append(u.wheres, frag)
+		}
+	}
+	return u
+}
+
+func (u *updateStatement[T]) Build() (string, []any) {
+	var queryBuilder strings.Builder
+	var finalArgs []any
+
+	model := *new(T)
+	fmt.Fprintf(&queryBuilder, "UPDATE %s SET ", model.TableName())
+
+	var setQueries []string
+	for _, s := range u.sets {
+		setQueries = append(setQueries, s.Query)
+		finalArgs = append(finalArgs, s.Args...)
+	}
+	queryBuilder.WriteString(strings.Join(setQueries, ", "))
+
+	if len(u.wheres) > 0 {
+		queryBuilder.WriteString(" WHERE ")
+		var whereQueries []string
+		for _, w := range u.wheres {
+			whereQueries = append(whereQueries, w.Query)
+			finalArgs = append(finalArgs, w.Args...)
+		}
+		queryBuilder.WriteString(strings.Join(whereQueries, " AND "))
+	}
+
+	return queryBuilder.String(), finalArgs
+}
+
+type deleteStatement[T entity.Entity] struct {
+	wheres []SQLFragment
+}
+
+func (d *deleteStatement[T]) seal() {}
+
+func (d *deleteStatement[T]) Where(preds ...Predicate[T]) Builder {
+	for _, p := range preds {
+		frag := p.build()
+		if frag.Query != "" {
+			d.wheres = append(d.wheres, frag)
+		}
+	}
+	return d
+}
+
+func (d *deleteStatement[T]) Build() (string, []any) {
+	var queryBuilder strings.Builder
+	var finalArgs []any
+
+	model := *new(T)
+	fmt.Fprintf(&queryBuilder, "DELETE FROM %s", model.TableName())
+
+	if len(d.wheres) > 0 {
+		queryBuilder.WriteString(" WHERE ")
+		var whereQueries []string
+		for _, w := range d.wheres {
+			whereQueries = append(whereQueries, w.Query)
+			finalArgs = append(finalArgs, w.Args...)
+		}
+		queryBuilder.WriteString(strings.Join(whereQueries, " AND "))
+	}
+
+	return queryBuilder.String(), finalArgs
+}
+
+type joinUpdateStatement[T entity.Entity] struct {
+	joins  []JoinSpec
+	sets   []Assignment[T]
+	wheres []anyPredicate
+}
+
+func (s *joinUpdateStatement[T]) seal() {}
+
+func (s *joinUpdateStatement[T]) Set(assignments ...Assignment[T]) JoinUpdateWhereTrait[T] {
+	s.sets = append(s.sets, assignments...)
+	return s
+}
+
+func (s *joinUpdateStatement[T]) Where(preds ...anyPredicate) Builder {
+	s.wheres = append(s.wheres, preds...)
+	return s
+}
+
+func (s *joinUpdateStatement[T]) Build() (string, []any) {
+	panic("Fail-Fast: JOIN UPDATE requires dialect; use sqlx execution or BuildDialect")
+}
+
+func (s *joinUpdateStatement[T]) BuildDialect(dialect persistent.Dialect) (string, []any) {
+	if dialect == persistent.UnknownDialect {
+		panic("Fail-Fast: dialect is unknown")
+	}
+	if len(s.joins) == 0 {
+		panic("Fail-Fast: WithJoinsUpdate requires at least one join")
+	}
+	if len(s.sets) == 0 {
+		panic("Fail-Fast: JOIN UPDATE requires at least one assignment")
+	}
+
+	base := inferBaseSource(s.joins)
+	expect := reflect.TypeOf(*new(T))
+	if base.entityType != expect {
+		panic(fmt.Sprintf("Fail-Fast: JOIN UPDATE targets %s, but inferred base source is %s", expect, base.entityType))
+	}
+
+	allSources := collectJoinSources(s.joins)
+	validateJoinAliases(allSources)
+
+	setSQL, setArgs := renderJoinUpdateSets(base, s.sets)
+	joinConds, joinArgs := renderJoinOnConds(s.joins)
+	whereSQL, whereArgs := renderJoinWhere(base, allSources, s.wheres)
+
+	switch dialect {
+	case persistent.MySQLDialect:
+		joinSQL, args := renderMySQLJoinChain(base, s.joins)
+		args = append(args, setArgs...)
+		args = append(args, whereArgs...)
+
+		query := fmt.Sprintf("UPDATE %s %s SET %s", base.fromSQL(), joinSQL, strings.Join(setSQL, ", "))
+		if whereSQL != "" {
+			query += " WHERE " + whereSQL
+		}
+		return query, args
+
+	case persistent.PostgresDialect:
+		fromSQL := renderNonBaseSources(base, s.joins)
+		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
+
+		query := fmt.Sprintf("UPDATE %s SET %s FROM %s WHERE %s", base.fromSQL(), strings.Join(setSQL, ", "), fromSQL, conds)
+		return query, append(setArgs, args...)
+
+	case persistent.SQLiteDialect:
+		fromSQL := renderNonBaseSources(base, s.joins)
+		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
+		query := fmt.Sprintf(
+			"UPDATE %s SET %s WHERE EXISTS (SELECT 1 FROM %s WHERE %s)",
+			base.fromSQL(),
+			strings.Join(setSQL, ", "),
+			fromSQL,
+			conds,
+		)
+		return query, append(setArgs, args...)
+
+	default:
+		panic("Fail-Fast: unsupported dialect")
+	}
+}
+
+type joinDeleteStatement[T entity.Entity] struct {
+	joins  []JoinSpec
+	wheres []anyPredicate
+}
+
+func (s *joinDeleteStatement[T]) seal() {}
+
+func (s *joinDeleteStatement[T]) Where(preds ...anyPredicate) Builder {
+	s.wheres = append(s.wheres, preds...)
+	return s
+}
+
+func (s *joinDeleteStatement[T]) Build() (string, []any) {
+	panic("Fail-Fast: JOIN DELETE requires dialect; use sqlx execution or BuildDialect")
+}
+
+func (s *joinDeleteStatement[T]) BuildDialect(dialect persistent.Dialect) (string, []any) {
+	if dialect == persistent.UnknownDialect {
+		panic("Fail-Fast: dialect is unknown")
+	}
+	if len(s.joins) == 0 {
+		panic("Fail-Fast: WithJoinsDelete requires at least one join")
+	}
+
+	base := inferBaseSource(s.joins)
+	expect := reflect.TypeOf(*new(T))
+	if base.entityType != expect {
+		panic(fmt.Sprintf("Fail-Fast: JOIN DELETE targets %s, but inferred base source is %s", expect, base.entityType))
+	}
+
+	allSources := collectJoinSources(s.joins)
+	validateJoinAliases(allSources)
+
+	joinConds, joinArgs := renderJoinOnConds(s.joins)
+	whereSQL, whereArgs := renderJoinWhere(base, allSources, s.wheres)
+
+	switch dialect {
+	case persistent.MySQLDialect:
+		joinSQL, args := renderMySQLJoinChain(base, s.joins)
+		args = append(args, whereArgs...)
+
+		query := fmt.Sprintf("DELETE %s FROM %s %s", base.name(), base.fromSQL(), joinSQL)
+		if whereSQL != "" {
+			query += " WHERE " + whereSQL
+		}
+		return query, append(joinArgs, args...)
+
+	case persistent.PostgresDialect:
+		fromSQL := renderNonBaseSources(base, s.joins)
+		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
+		query := fmt.Sprintf("DELETE FROM %s USING %s WHERE %s", base.fromSQL(), fromSQL, conds)
+		return query, args
+
+	case persistent.SQLiteDialect:
+		fromSQL := renderNonBaseSources(base, s.joins)
+		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
+		query := fmt.Sprintf("DELETE FROM %s WHERE EXISTS (SELECT 1 FROM %s WHERE %s)", base.fromSQL(), fromSQL, conds)
+		return query, args
+
+	default:
+		panic("Fail-Fast: unsupported dialect")
+	}
+}
+
+// Unexported helpers.
+
+func validateAlias(alias string) {
+	if alias == "" {
+		panic("Fail-Fast: alias must not be empty")
+	}
+	for i := range len(alias) {
+		b := alias[i]
+		if i == 0 {
+			if b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+				continue
+			}
+			panic("Fail-Fast: alias must be a valid identifier")
+		}
+		if b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+			continue
+		}
+		panic("Fail-Fast: alias must be a valid identifier")
+	}
+}
+
+func metaOfSelectCol(col SelectCol) columnMeta {
+	p, ok := col.(interface{ resultType() reflect.Type })
+	if !ok {
+		panic("Fail-Fast: expression does not provide result type metadata")
+	}
+	typ := p.resultType()
+	if typ == nil {
+		panic("Fail-Fast: expression does not provide result type metadata")
+	}
+	return selectColMeta{column: col.SelectSQL(), typ: typ}
+}
+
+func wrapExprOp(
+	expr SelectCol,
+	queryFn func(column string) string,
+	vals []any,
+	validators ...validator,
+) anyPredicate {
+	meta := metaOfSelectCol(expr)
+	for _, validate := range validators {
+		validate(meta, vals...)
+	}
+	return Predicate[entity.Entity]{
+		buildFn: func() SQLFragment {
+			return SQLFragment{
+				Query: queryFn(expr.SelectSQL()),
+				Args:  vals,
+			}
+		},
+		sourceIDs: expr.selectSourceIDs(),
+	}
 }
 
 func validateType(meta columnMeta, vals ...any) {
@@ -982,152 +1132,6 @@ func validateJoinAliases(sources map[sourceID]querySource) {
 				))
 			}
 		}
-	}
-}
-
-type joinUpdateStatement[T entity.Entity] struct {
-	joins  []JoinSpec
-	sets   []Assignment[T]
-	wheres []anyPredicate
-}
-
-func (s *joinUpdateStatement[T]) seal() {}
-
-func (s *joinUpdateStatement[T]) Set(assignments ...Assignment[T]) JoinUpdateWhereTrait[T] {
-	s.sets = append(s.sets, assignments...)
-	return s
-}
-
-func (s *joinUpdateStatement[T]) Where(preds ...anyPredicate) Builder {
-	s.wheres = append(s.wheres, preds...)
-	return s
-}
-
-func (s *joinUpdateStatement[T]) Build() (string, []any) {
-	panic("Fail-Fast: JOIN UPDATE requires dialect; use sqlx execution or BuildDialect")
-}
-
-func (s *joinUpdateStatement[T]) BuildDialect(dialect persistent.Dialect) (string, []any) {
-	if dialect == persistent.UnknownDialect {
-		panic("Fail-Fast: dialect is unknown")
-	}
-	if len(s.joins) == 0 {
-		panic("Fail-Fast: WithJoinsUpdate requires at least one join")
-	}
-	if len(s.sets) == 0 {
-		panic("Fail-Fast: JOIN UPDATE requires at least one assignment")
-	}
-
-	base := inferBaseSource(s.joins)
-	expect := reflect.TypeOf(*new(T))
-	if base.entityType != expect {
-		panic(fmt.Sprintf("Fail-Fast: JOIN UPDATE targets %s, but inferred base source is %s", expect, base.entityType))
-	}
-
-	allSources := collectJoinSources(s.joins)
-	validateJoinAliases(allSources)
-
-	setSQL, setArgs := renderJoinUpdateSets(base, s.sets)
-	joinConds, joinArgs := renderJoinOnConds(s.joins)
-	whereSQL, whereArgs := renderJoinWhere(base, allSources, s.wheres)
-
-	switch dialect {
-	case persistent.MySQLDialect:
-		joinSQL, args := renderMySQLJoinChain(base, s.joins)
-		args = append(args, setArgs...)
-		args = append(args, whereArgs...)
-
-		query := fmt.Sprintf("UPDATE %s %s SET %s", base.fromSQL(), joinSQL, strings.Join(setSQL, ", "))
-		if whereSQL != "" {
-			query += " WHERE " + whereSQL
-		}
-		return query, args
-
-	case persistent.PostgresDialect:
-		fromSQL := renderNonBaseSources(base, s.joins)
-		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
-
-		query := fmt.Sprintf("UPDATE %s SET %s FROM %s WHERE %s", base.fromSQL(), strings.Join(setSQL, ", "), fromSQL, conds)
-		return query, append(setArgs, args...)
-
-	case persistent.SQLiteDialect:
-		fromSQL := renderNonBaseSources(base, s.joins)
-		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
-		query := fmt.Sprintf(
-			"UPDATE %s SET %s WHERE EXISTS (SELECT 1 FROM %s WHERE %s)",
-			base.fromSQL(),
-			strings.Join(setSQL, ", "),
-			fromSQL,
-			conds,
-		)
-		return query, append(setArgs, args...)
-
-	default:
-		panic("Fail-Fast: unsupported dialect")
-	}
-}
-
-type joinDeleteStatement[T entity.Entity] struct {
-	joins  []JoinSpec
-	wheres []anyPredicate
-}
-
-func (s *joinDeleteStatement[T]) seal() {}
-
-func (s *joinDeleteStatement[T]) Where(preds ...anyPredicate) Builder {
-	s.wheres = append(s.wheres, preds...)
-	return s
-}
-
-func (s *joinDeleteStatement[T]) Build() (string, []any) {
-	panic("Fail-Fast: JOIN DELETE requires dialect; use sqlx execution or BuildDialect")
-}
-
-func (s *joinDeleteStatement[T]) BuildDialect(dialect persistent.Dialect) (string, []any) {
-	if dialect == persistent.UnknownDialect {
-		panic("Fail-Fast: dialect is unknown")
-	}
-	if len(s.joins) == 0 {
-		panic("Fail-Fast: WithJoinsDelete requires at least one join")
-	}
-
-	base := inferBaseSource(s.joins)
-	expect := reflect.TypeOf(*new(T))
-	if base.entityType != expect {
-		panic(fmt.Sprintf("Fail-Fast: JOIN DELETE targets %s, but inferred base source is %s", expect, base.entityType))
-	}
-
-	allSources := collectJoinSources(s.joins)
-	validateJoinAliases(allSources)
-
-	joinConds, joinArgs := renderJoinOnConds(s.joins)
-	whereSQL, whereArgs := renderJoinWhere(base, allSources, s.wheres)
-
-	switch dialect {
-	case persistent.MySQLDialect:
-		joinSQL, args := renderMySQLJoinChain(base, s.joins)
-		args = append(args, whereArgs...)
-
-		query := fmt.Sprintf("DELETE %s FROM %s %s", base.name(), base.fromSQL(), joinSQL)
-		if whereSQL != "" {
-			query += " WHERE " + whereSQL
-		}
-		return query, append(joinArgs, args...)
-
-	case persistent.PostgresDialect:
-		fromSQL := renderNonBaseSources(base, s.joins)
-		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
-		query := fmt.Sprintf("DELETE FROM %s USING %s WHERE %s", base.fromSQL(), fromSQL, conds)
-		return query, args
-
-	case persistent.SQLiteDialect:
-		fromSQL := renderNonBaseSources(base, s.joins)
-		conds, args := mergeCondArgs(joinConds, joinArgs, whereSQL, whereArgs)
-		query := fmt.Sprintf("DELETE FROM %s WHERE EXISTS (SELECT 1 FROM %s WHERE %s)", base.fromSQL(), fromSQL, conds)
-		return query, args
-
-	default:
-		panic("Fail-Fast: unsupported dialect")
 	}
 }
 

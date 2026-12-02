@@ -1,313 +1,156 @@
 <p align="center">
-  A highly opinionated, strictly-typed, and functional SQL DSL generator for Go.
+  <strong>goat</strong> — the single source of truth for your model.
+  <br/>
+  <em>Define once. Run it across every layer — web, validation, persistence, SQL.</em>
   <br/>
   <br/>
   <a href="https://github.com/kcmvp/goat/blob/main/LICENSE">
-    <img alt="GitHub" src="https://img.shields.io/github/license/kcmvp/got"/>
+    <img alt="GitHub" src="https://img.shields.io/github/license/kcmvp/goat"/>
   </a>
   <a href="https://pkg.go.dev/github.com/kcmvp/goat">
     <img src="https://pkg.go.dev/badge/github.com/kcmvp/goat.svg" alt="Go Reference"/>
   </a>
   <a href="https://github.com/kcmvp/goat/blob/main/.github/workflows/ci.yml" rel="nofollow">
-     <img src="https://img.shields.io/github/actions/workflow/status/kcmvp/got/ci.yml?branch=main" alt="Build" />
+     <img src="https://img.shields.io/github/actions/workflow/status/kcmvp/goat/ci.yml?branch=main" alt="Build" />
   </a>
-  <a href="https://app.codecov.io/gh/kcmvp/got" ref="nofollow">
-    <img src ="https://img.shields.io/codecov/c/github/kcmvp/got" alt="coverage"/>
+  <a href="https://app.codecov.io/gh/kcmvp/goat" ref="nofollow">
+    <img src ="https://img.shields.io/codecov/c/github/kcmvp/goat" alt="coverage"/>
   </a>
 </p>
 
-# strsql
+# goat
 
-`strsql` is a highly opinionated, strictly-typed, and functional SQL DSL generator for Go.
+**goat** turns your entity struct into the **single source of truth** that
+runs across every layer of your application. Define it once — goat derives the
+DDL, the schema mappings, the web request contract, and the SQL from that one
+struct. The same definition flows from the HTTP boundary to the database row;
+no magic strings, no duplicate DTOs, no drift between layers.
 
-It completely eliminates magic strings and runtime type errors by leveraging AST code generation and a Type-Safe Builder (Trait pattern), providing a Java-like dot-chaining autocompletion experience right inside your Go IDE.
+## Declarative by design
 
-**Core Philosophy: Constructing correct and safe SQL.**
-This library focuses _only_ on safely generating SQL queries and arguments. It is entirely agnostic to your underlying database driver (whether you use `database/sql`, `sqlx`, or any other executor).
+**You declare the model. goat derives the rest.**
 
-## Features
+One struct unlocks every layer — the DDL, the schema mappings, the web
+contract, and the SQL. The same declaration is the source of truth across
+them all, so a change in one place is a change everywhere. No hand-written
+DTOs, no separate migration files, no drift.
 
-- **Zero Magic Strings**: Code generation extracts your struct `db` tags to create safe mapping Singletons (e.g., `OrderSch.Id`).
-- **Fail-Fast Type Checking**: Pass an `int` to a `string` column? It panics _before_ the SQL is even generated.
-- **Type-Safe Builder (Traits)**: Compile-time constraints ensure your SQL is syntactically valid (e.g., an `UPDATE` must have a `SET` clause).
-- **Pure Functional Logic**: Say goodbye to ambiguous `A.And(B).Or(C)` chains. We use functional combinators like `strsql.And(A, B)` for crystal clear precedence.
-- **No Driver Dependencies**: It outputs standard SQL strings and `[]any` arguments, ready to be fed into any database executor.
+goat gives you the freedom to project that single truth into whatever shape
+each layer needs — a request payload, a query, a table — without ever
+redefining the model.
 
-## Installation
+## Modules
 
-```bash
-# Install the core library
-go get github.com/kcmvp/goat
+goat is a thin layered stack; each layer depends only on the one below it.
 
-# Install the code generator CLI globally
-go install github.com/kcmvp/goat/cmd/strsql@latest
-```
+| Layer | Package | Responsibility |
+|---|---|---|
+| Web | [`web`](./web/README.md) | `View` / `ValueObject` — JSON validation for gin / echo / fiber. |
+| Validation | [`validator`](./validator) | L1–L3 field validators merged into views. |
+| Persistence | [`sqlx`](./sqlx/README.md) | `database/sql` adapter: sessions, dialects, PO INSERT, row scanning. |
+| Query | [`dsl`](./dsl/README.md) | Functional SQL builder: `Select`/`Update`/`Delete`, predicates, JOINs, aggregates. |
+| Carrier | [`record`](./record) | Neutral `ValueRecord` bridging web and SQL. |
+| Model | [`entity`](./entity) | The `Entity` interface (`TableName() string`). |
+| Generator | [`internal/generator`](./internal/generator/README.md) | `strsch gen` schema code + `strsch schema dump` DDL rendering. |
+| CLI | [`cmd/strsch`](./cmd/strsch) | The `strsch` command-line entry point. |
 
-## Quick Start
+## Quick start
 
-### 1. Define your Entities
-
-Your structs must implement the `strsql.Entity` interface (providing a `TableName() string` method). Use struct tags (default is `db`) to specify column names.
+### 1. Define an entity
 
 ```go
 package models
 
 import (
 	"time"
-        "github.com/kcmvp/goat"
+
+	"github.com/kcmvp/goat/entity"
 )
 
 type Order struct {
-	Id      string    `db:"order_id"`
-	OrdDate time.Time `db:"creation_date"`
+	ID        string    `db:"id"`
+	Status    int       `db:"status"`
+	IsPaid    bool      `db:"is_paid"`
+	CreatedAt time.Time `db:"created_at"`
 }
 
-// Implement the strsql.Entity interface
-func (Order) TableName() string {
-	return "orders"
-}
+func (Order) TableName() string { return "orders" }
 
-// Ensure interface compliance
-var _ strsql.Entity = Order{}
+var _ entity.Entity = Order{}
 ```
 
-### 2. Generate Schema Mappings
-
-Use the built-in CLI tool to parse your structs and generate the type-safe mapping code.
+### 2. Generate DDL & schema
 
 ```bash
-# Generate schema for the ./models directory (using global installation)
-strsql gen ./models
+go install github.com/kcmvp/goat/cmd/strsch@latest
 
-# Or using go run directly from the module
-go run github.com/kcmvp/goat/cmd/strsql gen ./models
-
-# You can also specify custom struct tags (e.g., gorm)
-go run github.com/kcmvp/goat/cmd/strsql gen -t gorm ./models
+strsch gen ./models          # writes models/strsch_gen.go (column handles)
+strsch schema dump ./models  # emits CREATE TABLE DDL
 ```
 
-This generates a `schema_gen.go` file containing Singletons like `OrderSch`, which expose your columns as closures.
-
-### 3. Build Type-Safe SQL
-
-Enjoy the flawless IDE autocompletion and compile-time/runtime safety.
-
-#### SELECT
+### 3. VO ↔ Record ↔ PO ↔ SQL
 
 ```go
-import "github.com/kcmvp/goat"
+import (
+	"net/http"
 
-// Default: SELECT *
-sql, args := strsql.Select[Order]().
-    Where(
-        strsql.Eq(OrderSch.Id, "ORD-12345"),
-        strsql.In(OrderSch.Id, "O1", "O2"), // Variadic arguments are automatically treated as AND
-    ).
-    OrderBy(OrderSch.OrdDate, strsql.Desc).
-    Limit(10).
-    Build()
+	"github.com/kcmvp/goat/dsl"
+	"github.com/kcmvp/goat/sqlx"
+	"github.com/kcmvp/goat/web"
+)
 
-// sql:  SELECT * FROM orders WHERE order_id = ? AND order_id IN (?, ?) ORDER BY creation_date DESC LIMIT 10
-// args: [ORD-12345 O1 O2]
+// ── Write: VO → Record → PO → SQL ──
+view := web.ViewFor[models.Order](
+	models.OrderSch.ID,
+	models.OrderSch.Status,
+	models.OrderSch.IsPaid,
+)
+vo := view.Validate(`{"id":"ORD-1","status":1,"is_paid":true}`).MustGet()
 
-// Specific Columns & Aggregate Functions
-sql, args = strsql.Select[Order](
-    OrderSch.Id,
-    strsql.Count(OrderSch.Id),
-    strsql.Sum(OrderSch.Status),
-).Where(strsql.Eq(OrderSch.IsPaid, true)).Build()
+db, _ := sqlx.Open("mysql", dsn)
+
+// INSERT
+po, _ := sqlx.POFromRecord[models.Order](vo.ToRecord())
+sqlx.SaveContext(ctx, po)
+
+// UPDATE — SET is driven by the record; WHERE is written explicitly.
+as, _ := sqlx.AssignmentsFromRecord[models.Order](vo.ToRecord())
+sqlx.ExecContext(ctx, dsl.Update[models.Order]().
+	Set(as...).
+	Where(dsl.Eq(models.OrderSch.ID, "ORD-1")))
+
+// ── Read: SQL → Record → JSON response ──
+rows, _ := sqlx.QueryRowsContext(ctx, dsl.Select[models.Order](
+	models.OrderSch.ID, models.OrderSch.Status,
+).Where(dsl.Eq(models.OrderSch.IsPaid, true)).
+	OrderBy(models.OrderSch.CreatedAt, dsl.Desc).
+	Limit(10))
+
+// record.ValueRecord implements json.Marshaler, so rows encode directly
+// into a snake_case JSON array with no manual mapping.
+_ = json.NewEncoder(w).Encode(rows) // 200 OK
 ```
 
-#### GROUP BY / HAVING
+## Highlights
 
-`strsql` supports both explicit and inferred `GROUP BY`.
+- **Compile-time SQL lifecycle** — trait-based builder state machine encoded in
+  the type system. `Update[T]()` cannot `Build()` without `Set(...)`.
+- **Functional predicates** — `dsl.And` / `dsl.Or` make precedence explicit;
+  views and records are immutable values.
+- **Source-bound JOINs** — `OrderSch.As("o")` yields refs that render as
+  `o.id`; mixing sources in one `Select` is rejected at build time.
+- **DDL from the single source of truth** — `strsch schema dump` emits
+  `CREATE TABLE` for MySQL / Postgres / SQLite from the same struct.
+- **Generated schema metadata** — all column handles are emitted into
+  `strsch_gen.go`; no runtime reflection to resolve column names or types.
+- **Driver-agnostic core** — `dsl` outputs `(string, []any)`. Use the bundled
+  `sqlx` adapter or feed the result into any executor.
 
-- If a `SELECT` contains both aggregate expressions and non-aggregate columns, and you do not call `GroupBy(...)`, the builder automatically groups by all selected non-aggregate columns.
-- If you do call `GroupBy(...)`, it must include all selected non-aggregate columns, otherwise the builder fails fast.
-- `HAVING` compares expressions through `ExprXxx(...)` helpers, so aggregate expressions such as `Count(...)` and `Sum(...)` can be reused directly.
+## Documents
 
-```go
-// Auto GROUP BY all selected non-aggregate columns.
-sql, args := strsql.Select[Order](
-    OrderSch.Status,
-    strsql.Count(OrderSch.Id),
-).Build()
+Detailed contracts per module:
 
-// sql: SELECT status, COUNT(id) FROM orders GROUP BY status
-
-// Explicit GROUP BY + HAVING
-sql, args = strsql.Select[Order](
-    OrderSch.Status,
-    strsql.Count(OrderSch.Id),
-).
-    GroupBy(OrderSch.Status).
-    Having(strsql.ExprGt(strsql.Count(OrderSch.Id), int64(1))).
-    Build()
-
-// sql:  SELECT status, COUNT(id) FROM orders GROUP BY status HAVING COUNT(id) > ?
-// args: [1]
-```
-
-#### JOIN SELECT
-
-JOIN queries use generated `Refs()` / `As(alias)` values so every selected column is source-bound.
-
-```go
-oi := OrderItemSch.As("oi")
-p := ProductSch.As("p")
-
-sql, args := strsql.WithJoins(
-    strsql.InnerJoin(p.Source(), strsql.OnEq(oi.ProductID, p.ID)),
-).
-    Select(oi.OrderID, oi.Quantity).
-    Select(p.Name).
-    Select(strsql.Sum(oi.Quantity)).
-    Having(strsql.ExprGt(strsql.Sum(oi.Quantity), 10)).
-    Build()
-
-// sql:  SELECT oi.order_id, oi.quantity, p.name, SUM(oi.quantity)
-//       FROM order_items AS oi
-//       INNER JOIN products AS p ON oi.product_id = p.id
-//       GROUP BY oi.order_id, oi.quantity, p.name
-//       HAVING SUM(oi.quantity) > ?
-// args: [10]
-```
-
-#### Pagination (Limit & Offset)
-
-The `Limit` method accepts an optional second argument for the `OFFSET`.
-
-```go
-sql, args := strsql.Select[Order]().
-    OrderBy(OrderSch.OrdDate, strsql.Desc).
-    Limit(10, 20). // LIMIT 10 OFFSET 20
-    Build()
-```
-
-#### Complex Logic Combinators (And / Or)
-
-Functional combinators eliminate precedence ambiguity.
-
-```go
-sql, args := strsql.Select[Order]().
-    Where(
-        strsql.Or(
-            strsql.Eq(OrderSch.Id, "O-A"),
-            strsql.And(
-                strsql.NotEq(OrderSch.Id, "O-B"),
-                strsql.Like(OrderSch.Id, "%O-C%"),
-                strsql.Between(OrderSch.Status, 1, 5),
-                strsql.NotIn(OrderSch.Id, "O-X", "O-Y"),
-            ),
-        ),
-    ).
-    Limit(1).
-    Build()
-```
-
-#### UPDATE (with strict lifecycle)
-
-The compiler forces you to call `Set` before `Build`.
-
-```go
-sql, args := strsql.Update[Order]().
-    Set(
-        strsql.Set(OrderSch.OrdDate, time.Now()),
-    ).
-    Where(strsql.Eq(OrderSch.Id, "ORD-12345")).
-    Build()
-```
-
-#### Math Operations (IncrNum / DecrNum)
-
-Safely increment/decrement numeric columns. The library will fail-fast if you try this on a `string` column!
-
-```go
-sql, args := strsql.Update[OrderItem]().
-    Set(
-        strsql.IncrNum(OrderItemSch.Qty, 5),
-        strsql.DecrNum(OrderItemSch.Qty, 2),
-    ).
-    Where(strsql.Eq(OrderItemSch.PrdId, "P-100")).
-    Build()
-```
-
-#### DELETE
-
-```go
-sql, args := strsql.Delete[Order]().
-    Where(strsql.Eq(OrderSch.Id, "ORD-12345")).
-    Build()
-```
-
-## Supported Operators
-
-**Predicates (WHERE clauses):**
-
-- `Eq` (=)
-- `NotEq` (<>)
-- `Gt` (>)
-- `Gte` (>=)
-- `Lt` (<)
-- `Lte` (<=)
-- `Like` (LIKE)
-- `NotLike` (NOT LIKE)
-- `In` (IN)
-- `NotIn` (NOT IN)
-- `Between` (BETWEEN ? AND ?)
-- `IsNull` (IS NULL)
-- `IsNotNull` (IS NOT NULL)
-
-**Expression Predicates (HAVING / expression comparisons):**
-
-- `ExprEq`
-- `ExprNotEq`
-- `ExprGt`
-- `ExprGte`
-- `ExprLt`
-- `ExprLte`
-- `ExprLike`
-- `ExprNotLike`
-- `ExprIn`
-- `ExprNotIn`
-- `ExprBetween`
-- `ExprIsNull`
-- `ExprIsNotNull`
-
-**Aggregate Functions:**
-
-- `Count` (COUNT(col) or COUNT(\*))
-- `Sum` (SUM(col))
-- `Max` (MAX(col))
-- `Min` (MIN(col))
-- `Avg` (AVG(col))
-
-**Assignments (SET clauses):**
-
-- `Set` (column = ?)
-- `IncrNum` (column = column + ?)
-- `DecrNum` (column = column - ?)
-
-**Combinators:**
-
-- `And`
-- `Or`
-
-## GROUP BY Rules
-
-- `GROUP BY / HAVING` requires explicit selected columns; it is not supported together with `SELECT *`.
-- Without an explicit `GroupBy(...)`, aggregate queries automatically group by all selected non-aggregate columns.
-- With an explicit `GroupBy(...)`, every selected non-aggregate column must be included.
-- `HAVING` requires either aggregate selections or an effective `GROUP BY`.
-
-## JOIN Rules
-
-- JOIN mode requires source-bound columns (`Ref[T]`), not bare `Attribute[T]`.
-- A single `.Select(...)` call in JOIN mode may contain:
-  - columns from one source
-  - or aggregate expressions
-- A single `.Select(...)` call in JOIN mode may not mix:
-  - multiple sources
-  - aggregate and non-aggregate expressions
-- JOIN `GroupBy(...)` requires source-bound columns.
-- JOIN `Having(...)` requires source-aware expressions; `COUNT(*)` cannot be used in JOIN `HAVING` because it has no source metadata.
+- [`dsl/README.md`](./dsl/README.md) — SQL builder, predicates, JOINs, aggregates, GROUP BY / HAVING.
+- [`sqlx/README.md`](./sqlx/README.md) — sessions, dialects, PO insert, row scanning, placeholder rewriting.
+- [`web/README.md`](./web/README.md) — `View` / `ValueObject`, validators, gin / echo / fiber middleware.
+- [`internal/generator/README.md`](./internal/generator/README.md) — the three-tag contract (`db`/`ddl`/`comment`), default rules, `strsch schema dump` output.
