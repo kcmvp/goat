@@ -37,7 +37,9 @@ func TestResolveRequestIDGeneratesWhenTraceparentInvalid(t *testing.T) {
 }
 
 func TestNewRequestIDIsUnique(t *testing.T) {
-	if NewRequestID() == NewRequestID() {
+	a := NewRequestID()
+	b := NewRequestID()
+	if a == b {
 		t.Fatal("two generated ids collided")
 	}
 }

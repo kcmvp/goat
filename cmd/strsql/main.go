@@ -108,7 +108,7 @@ business_extra.sql contents verbatim (SSOT 2 segment). Dialect: mysql | postgres
 			sb.WriteString(sql)
 			sb.WriteString("\n\n-- ============================================================\n")
 			sb.WriteString("-- SSOT 2: Business Extra DDL (User-maintained, DO NOT EDIT by tool)\n")
-			sb.WriteString(fmt.Sprintf("-- Source: %s\n", extraSQL))
+			fmt.Fprintf(&sb, "-- Source: %s\n", extraSQL)
 			sb.WriteString("-- ============================================================\n")
 			sb.WriteString(strings.TrimRight(string(data), "\n"))
 			sb.WriteString("\n")

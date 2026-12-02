@@ -384,7 +384,7 @@ func goTypeIsJSONCandidate(t reflect.Type) bool {
 	// Unwrap pointer / named wrapper via underlying kind.
 	k := t.Kind()
 	switch k {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		return goTypeIsJSONCandidate(t.Elem())
 	case reflect.Slice:
 		// []byte → blob, not json

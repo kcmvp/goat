@@ -62,7 +62,7 @@ func mergeExtraSSOT(t *testing.T, ssot1, extraRelPath string) string {
 	sb.WriteString(ssot1)
 	sb.WriteString("\n\n-- ============================================================\n")
 	sb.WriteString("-- SSOT 2: Business Extra DDL (User-maintained, DO NOT EDIT by tool)\n")
-	sb.WriteString(fmt.Sprintf("-- Source: %s\n", extraRelPath))
+	fmt.Fprintf(&sb, "-- Source: %s\n", extraRelPath)
 	sb.WriteString("-- ============================================================\n")
 	sb.WriteString(strings.TrimRight(string(data), "\n"))
 	sb.WriteString("\n")
@@ -87,8 +87,8 @@ func assertEqualGolden(t *testing.T, got, goldenRelPath string) {
 		max = len(wantLines)
 	}
 	var diff strings.Builder
-	diff.WriteString(fmt.Sprintf("rendered DDL differs from golden %s (got %d lines, want %d lines):\n",
-		goldenRelPath, len(gotLines), len(wantLines)))
+	fmt.Fprintf(&diff, "rendered DDL differs from golden %s (got %d lines, want %d lines):\n",
+		goldenRelPath, len(gotLines), len(wantLines))
 	for i := 0; i < max; i++ {
 		var g, w string
 		if i < len(gotLines) {
@@ -101,9 +101,9 @@ func assertEqualGolden(t *testing.T, got, goldenRelPath string) {
 		if g != w {
 			marker = "*"
 		}
-		diff.WriteString(fmt.Sprintf("%s L%03d | GOT  %s\n", marker, i+1, g))
+		fmt.Fprintf(&diff, "%s L%03d | GOT  %s\n", marker, i+1, g)
 		if g != w {
-			diff.WriteString(fmt.Sprintf("    L%03d | WANT %s\n", i+1, w))
+			fmt.Fprintf(&diff, "    L%03d | WANT %s\n", i+1, w)
 		}
 	}
 	t.Fatal(diff.String())

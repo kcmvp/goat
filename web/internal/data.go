@@ -34,7 +34,7 @@ func (d *Data) Put(path string, value any) {
 // Get returns the value stored at path. It reports false when any segment is missing
 // or out of bounds.
 func (d *Data) Get(path string) (any, bool) {
-	var cur any = d.root
+	var cur = d.root
 	for _, seg := range splitPath(path) {
 		switch node := cur.(type) {
 		case map[string]any:

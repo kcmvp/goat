@@ -141,7 +141,7 @@ func reflectKindToFieldKind(t reflect.Type) (FieldKind, bool) {
 			return KindTime, true
 		}
 		return KindObject, true
-	case reflect.Map, reflect.Interface, reflect.Ptr:
+	case reflect.Map, reflect.Interface, reflect.Pointer:
 		return KindObject, true
 	}
 	return KindUnknown, false
@@ -454,7 +454,7 @@ func pointerMap(a any) (fieldSpec, bool) {
 	if at == nil {
 		return fieldSpec{}, false
 	}
-	if at.Kind() != reflect.Ptr {
+	if at.Kind() != reflect.Pointer {
 		return fieldSpec{}, false
 	}
 	at = at.Elem()
@@ -525,8 +525,6 @@ func RecordFromAttrs(attrs ...any) *ValueRecord {
 					optional:    x.Optional(),
 				}
 			}
-		case fieldSpec:
-			spec = x
 		case FieldOption:
 			continue
 		default:
@@ -623,9 +621,9 @@ func (r *ValueRecord) setByAttr(k any, v any) {
 		}
 		if key == "" {
 			if at := reflect.TypeOf(x); at != nil {
-				if at.Kind() == reflect.Struct || at.Kind() == reflect.Ptr {
+				if at.Kind() == reflect.Struct || at.Kind() == reflect.Pointer {
 					v := reflect.ValueOf(x)
-					if v.Kind() == reflect.Ptr {
+					if v.Kind() == reflect.Pointer {
 						if v.IsNil() {
 							return
 						}

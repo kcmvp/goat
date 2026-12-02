@@ -13,7 +13,6 @@ import (
 	"github.com/kcmvp/goat/persistent"
 	"github.com/kcmvp/goat/record"
 	"github.com/kcmvp/goat/testdata/models"
-	"github.com/samber/mo"
 	"github.com/stretchr/testify/suite"
 )
 
@@ -29,15 +28,6 @@ func loadSQL(t *testing.T, name string) string {
 
 func normSQL(s string) string {
 	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-}
-
-func mustResult[T any](t *testing.T, r mo.Result[T]) T {
-	t.Helper()
-	v, err := r.Get()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	return v
 }
 
 type DSLSuite struct {

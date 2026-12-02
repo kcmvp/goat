@@ -420,7 +420,7 @@ func recordsFromRow(r adapterpkg.Row, specs []record.ColSpec) ([]*record.ValueRe
 	if !adapterpkg.IsWrapped(r) {
 		return nil, fmt.Errorf("sqlx: adapter.Row is not a valid wrapped row (must come from adapter.Wrap)")
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 	columnTypes, err := r.ColumnTypes()
 	if err != nil {
 		return nil, err
@@ -438,7 +438,7 @@ func recordsFromRow(r adapterpkg.Row, specs []record.ColSpec) ([]*record.ValueRe
 			if t == nil {
 				t = wantTyp
 			}
-			if t.Kind() == reflect.Ptr {
+			if t.Kind() == reflect.Pointer {
 				t = t.Elem()
 			}
 			ptr := reflect.New(t).Interface()
@@ -451,7 +451,7 @@ func recordsFromRow(r adapterpkg.Row, specs []record.ColSpec) ([]*record.ValueRe
 		vr := record.New()
 		for i, spec := range specs {
 			rv := reflect.ValueOf(scanArgs[i]).Elem()
-			if rv.Kind() == reflect.Ptr {
+			if rv.Kind() == reflect.Pointer {
 				if rv.IsNil() {
 					vr.Append(spec.Name(), spec.Name(), spec.Column(), spec.Type(), nil)
 					continue
@@ -648,44 +648,4 @@ func rewritePostgresPlaceholders(query string) string {
 	}
 
 	return b.String()
-}
-
-func scanValues(rows *sql.Rows, selectedCols []dsl.SelectCol) ([]any, error) {
-	dbCols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	if len(dbCols) != len(selectedCols) {
-		return nil, fmt.Errorf("sqlx: selected columns metadata length %d does not match db columns length %d", len(selectedCols), len(dbCols))
-	}
-	scanTargets := makeScanTargets(selectedCols)
-	if err := rows.Scan(scanTargets...); err != nil {
-		return nil, err
-	}
-	return derefScanTargets(scanTargets), nil
-}
-
-func makeScanTargets(cols []dsl.SelectCol) []any {
-	targets := make([]any, len(cols))
-	for i, col := range cols {
-		if typ, ok := dsl.ResultType(col); ok {
-			targets[i] = reflect.New(typ).Interface()
-			continue
-		}
-		var v any
-		targets[i] = &v
-	}
-	return targets
-}
-
-func derefScanTargets(targets []any) []any {
-	vals := make([]any, len(targets))
-	for i, target := range targets {
-		v := reflect.ValueOf(target)
-		if v.Kind() != reflect.Pointer {
-			panic(fmt.Sprintf("Fail-Fast: unexpected scan target type %T", target))
-		}
-		vals[i] = v.Elem().Interface()
-	}
-	return vals
 }

@@ -59,7 +59,7 @@ func fiberRequest(t *testing.T, target, body string) (int, map[string]any) {
 	if err != nil {
 		t.Fatalf("fiber Test: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
@@ -329,7 +329,7 @@ func fiberGet(t *testing.T, app *fiber.App, target string) (int, map[string]any)
 	if err != nil {
 		t.Fatalf("fiber Test: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
@@ -348,7 +348,7 @@ func fiberRequestID(t *testing.T, app *fiber.App, target, body, reqID string) (i
 	if err != nil {
 		t.Fatalf("fiber Test: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
