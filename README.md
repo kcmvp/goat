@@ -1,7 +1,7 @@
 <p align="center">
   <strong>goat</strong> — the single source of truth for your model.
   <br/>
-  <em>Define once. Run it across every layer — web, validation, persistence, SQL.</em>
+  <em>Define once, run it across every layer — web, validation, SQL, persistence.</em>
   <br/>
   <br/>
   <a href="https://github.com/kcmvp/goat/blob/main/LICENSE">

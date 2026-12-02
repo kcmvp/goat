@@ -13,7 +13,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 
 	"github.com/kcmvp/goat/entity"
 	"github.com/kcmvp/goat/web"
@@ -35,7 +35,7 @@ func Bind[T entity.Entity](attrs ...web.AttrOf[T]) echo.MiddlewareFunc {
 // web.WithFields for payloads that are not backed by generated entity attributes).
 func BindView(view web.Blueprint) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			body, err := io.ReadAll(c.Request().Body)
 			if err != nil {
 				return c.JSON(http.StatusBadRequest, errorBody{Error: "failed to read request body"})
@@ -58,7 +58,7 @@ func BindView(view web.Blueprint) echo.MiddlewareFunc {
 
 // ValueObject returns the ValueObject stored by Bind/BindView, or nil when the
 // middleware did not run for this request.
-func ValueObject(c echo.Context) web.ValueObject {
+func ValueObject(c *echo.Context) web.ValueObject {
 	if v, ok := c.Request().Context().Value(internal.VOKey).(web.ValueObject); ok {
 		return v
 	}
@@ -75,7 +75,7 @@ func ValueObject(c echo.Context) web.ValueObject {
 // ValueObject.
 func WithRequestID() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			id := internal.ResolveRequestID(
 				c.Request().Header.Get(internal.RequestIDHeader),
 				c.Request().Header.Get(internal.TraceparentHeader),
@@ -90,7 +90,7 @@ func WithRequestID() echo.MiddlewareFunc {
 }
 
 // RequestID returns the id stored by WithRequestID, or "" when it did not run.
-func RequestID(c echo.Context) string {
+func RequestID(c *echo.Context) string {
 	if id, ok := c.Request().Context().Value(internal.RequestIDKey).(string); ok {
 		return id
 	}
@@ -110,7 +110,7 @@ func RequestID(c echo.Context) string {
 // be mounted globally — e.Use(vom.WithURLParams()) — or per route.
 func WithURLParams() echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
-		return func(c echo.Context) error {
+		return func(c *echo.Context) error {
 			params, err := urlParams(c)
 			if err != nil {
 				return c.JSON(http.StatusBadRequest, newErrorBody(err))
@@ -126,7 +126,7 @@ func WithURLParams() echo.MiddlewareFunc {
 // URLParams returns the merged path+query parameters stored by WithURLParams, or
 // nil when it did not run for this request. It is the framework-local shortcut
 // for web.URLParams(c.Request().Context()).
-func URLParams(c echo.Context) map[string]string {
+func URLParams(c *echo.Context) map[string]string {
 	if p, ok := c.Request().Context().Value(internal.URLParamsKey).(map[string]string); ok {
 		return p
 	}
@@ -161,10 +161,11 @@ func newErrorBody(err error) errorBody {
 // View.Validate expects. A repeated query parameter or a path/query name clash
 // is reported as a *web.ValidationError so the caller answers 400 instead of
 // panicking on user input.
-func urlParams(c echo.Context) (map[string]string, error) {
-	params := make(map[string]string, len(c.ParamNames()))
-	for _, name := range c.ParamNames() {
-		params[name] = c.Param(name)
+func urlParams(c *echo.Context) (map[string]string, error) {
+	pathValues := c.PathValues()
+	params := make(map[string]string, len(pathValues))
+	for _, pv := range pathValues {
+		params[pv.Name] = pv.Value
 	}
 	for name, values := range c.QueryParams() {
 		if len(values) != 1 {
