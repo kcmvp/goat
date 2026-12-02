@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/labstack/echo/v4"
+	"github.com/labstack/echo/v5"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/kcmvp/goat/testdata/models"
@@ -34,7 +34,7 @@ var orderView = web.WithFields(
 	web.Field[int]("limit").Optional(),
 )
 
-func echoOrderHandler(c echo.Context) error {
+func echoOrderHandler(c *echo.Context) error {
 	vo := ValueObject(c)
 	if vo == nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "validated value object missing"})
@@ -249,7 +249,7 @@ func (s *EchoMiddlewareSuite) TestBindEntity() {
 func (s *EchoMiddlewareSuite) TestRequestID() {
 	e := echo.New()
 	e.Use(WithRequestID())
-	e.POST("/orders", func(c echo.Context) error {
+	e.POST("/orders", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, map[string]string{
 			"vom": RequestID(c),
 			"ctx": web.RequestID(c.Request().Context()),
@@ -281,7 +281,7 @@ func (s *EchoMiddlewareSuite) TestRequestID() {
 func (s *EchoMiddlewareSuite) TestURLParams() {
 	e := echo.New()
 	e.Use(WithURLParams())
-	e.GET("/orders/:order_id", func(c echo.Context) error {
+	e.GET("/orders/:order_id", func(c *echo.Context) error {
 		local := URLParams(c)
 		ctx := web.URLParams(c.Request().Context())
 		return c.JSON(http.StatusOK, map[string]any{
@@ -310,7 +310,7 @@ func (s *EchoMiddlewareSuite) TestURLParams() {
 
 	s.Run("without the middleware the params are nil", func() {
 		bare := echo.New()
-		bare.GET("/orders/:order_id", func(c echo.Context) error {
+		bare.GET("/orders/:order_id", func(c *echo.Context) error {
 			return c.JSON(http.StatusOK, map[string]any{"nil": web.URLParams(c.Request().Context()) == nil})
 		})
 		code, body := echoGet(s.T(), bare, "/orders/o-1?source=web")
