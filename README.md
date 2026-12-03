@@ -17,7 +17,7 @@
   <strong>goat is a Model-Driven paradigm — the model is the source; everything else is derived.</strong>
 </p>
 
-## Declarative and functional by design
+## Declarative and functional
 
 One struct unlocks every layer — the DDL, the schema mappings, the web
 contract, and the SQL. The same declaration is the source of truth across
