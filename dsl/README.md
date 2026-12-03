@@ -80,7 +80,7 @@ sql, args := dsl.WithJoins(
     Build()
 ```
 
-`Refs are created via generated methods on the `<Entity>Schema`:
+Refs are created via generated methods on the `<Entity>Sch` schema handle:
 
 - `<Entity>Sch.Refs()` — unaliased source.
 - `<Entity>Sch.As("alias")` — aliased source; required when the same entity appears
@@ -114,16 +114,3 @@ Constraint violations panic at build time with actionable messages:
 - disconnected JOIN ON graph
 - invalid GROUP BY / HAVING usage
 - `Set` required before `Update.Build()`
-
-## Internal conventions (for contributors)
-
-- `dsl.go` is the public contract file — entry functions, traits, and value types
-  only. No private implementation.
-- `dsl_impl.go` holds all concrete builder types, rendering, and validation.
-- Every exported interface includes an unexported `seal()` method — they are typing
-  contracts, not extension points. Instances come only from `dsl` entry
-  functions.
-- `Of[T]` declares generated column metadata; application code consumes the returned
-  `Attribute[T]` values, it does not call `Of` directly.
-- `Cols(b Builder)` and `ResultType(col)` expose selected-column metadata for
-  adapters (`sqlx`); application code rarely needs them.
