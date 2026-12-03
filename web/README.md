@@ -1,6 +1,5 @@
-# Web Layer User Guide — View & ValueObject
+# web — View & ValueObject
 
-> **User-facing document.**
 > **Core principle:** the entity struct is the single source of truth (SSOT). The generated
 > attribute handles (`models.OrderSch.ID`, ...) are the only field declarations; a `View`
 > references them directly, so a payload contract can never drift from the model — and
