@@ -13,7 +13,9 @@
   </a>
 </p>
 
-**goat is a Model-Driven paradigm** — the model is the source; everything else is derived.
+<p align="center">
+  <strong>goat is a Model-Driven paradigm</strong> — the model is the source; everything else is derived.
+</p>
 
 ## Declarative and functional by design
 
