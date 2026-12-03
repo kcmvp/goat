@@ -13,8 +13,6 @@
   </a>
 </p>
 
-# goat
-
 **goat is a Model-Driven paradigm** — the model is the source; everything else is derived.
 
 ## Declarative and functional by design
